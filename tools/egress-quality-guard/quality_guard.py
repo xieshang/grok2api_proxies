@@ -37,12 +37,14 @@ RUNTIME_CONFIG_FIELDS = {
     "consecutive_errors",
     "quarantine_seconds",
     "min_healthy_nodes",
+    "auto_abnormal_action",
 }
 
 
 BOOTSTRAP_VERSION = 1
 BOOTSTRAP_FILE = Path("/var/lib/grok2api-quality-guard/bootstrap.json")
 INTERNAL_API_PREFIX = "/api/internal/v1/quality-guard"
+
 
 
 class GuardDisabled(RuntimeError):
@@ -70,6 +72,7 @@ class Config:
     no_account_backoff_seconds: int
     min_healthy_nodes: int
     max_output_tokens: int
+    auto_abnormal_action: str
     fail_closed: bool
     min_generation_ms: int
     rotation_url: str
@@ -120,6 +123,7 @@ class Config:
             quarantine_seconds=int(values.get("quarantine_seconds") or 0),
             no_account_backoff_seconds=int(values.get("no_account_backoff_seconds") or 0),
             min_healthy_nodes=int(values.get("min_healthy_nodes") or 0),
+            auto_abnormal_action=str(values.get("auto_abnormal_action") or "none"),
             max_output_tokens=int(values.get("max_output_tokens") or 0),
             fail_closed=bool(values.get("fail_closed")),
             min_generation_ms=int(values.get("min_generation_ms") or 0),
@@ -144,6 +148,8 @@ class Config:
             raise ValueError("quality guard bootstrap internal token is missing")
         if not self.model or not self.prompt or not self.expected:
             raise ValueError("model, prompt, and expected marker must not be empty")
+        if self.auto_abnormal_action not in {"none", "disable", "delete"}:
+            raise ValueError("qualityGuard.autoAbnormalAction must be none, disable or delete")
         if self.mode not in {"active", "passive", "hybrid"}:
             raise ValueError("qualityGuard.mode must be active, passive, or hybrid")
         if self.soft_tps >= self.hard_tps:
@@ -186,7 +192,9 @@ def load_runtime_config(base: Config, path: Path) -> Config:
         raise ValueError(f"cannot read runtime quality guard config: {type(exc).__name__}") from exc
     if not isinstance(value, dict) or value.get("version") != 1 or not isinstance(value.get("settings"), dict):
         raise ValueError("unsupported runtime quality guard config")
-    settings = value["settings"]
+    settings = dict(value["settings"])
+    # Backward compatible default for older runtime-config files.
+    settings.setdefault("auto_abnormal_action", "none")
     unknown = set(settings) - RUNTIME_CONFIG_FIELDS
     if unknown:
         raise ValueError("runtime quality guard config contains unknown fields")
@@ -194,7 +202,11 @@ def load_runtime_config(base: Config, path: Path) -> Config:
         raise ValueError("runtime quality guard config is incomplete")
     if not isinstance(settings["mode"], str):
         raise ValueError("runtime quality guard mode must be a string")
-    integer_fields = RUNTIME_CONFIG_FIELDS - {"mode", "soft_tps", "hard_tps"}
+    if not isinstance(settings["auto_abnormal_action"], str):
+        raise ValueError("runtime quality guard auto_abnormal_action must be a string")
+    if settings["auto_abnormal_action"] not in {"none", "disable", "delete"}:
+        raise ValueError("runtime quality guard auto_abnormal_action must be none, disable or delete")
+    integer_fields = RUNTIME_CONFIG_FIELDS - {"mode", "soft_tps", "hard_tps", "auto_abnormal_action"}
     if any(isinstance(settings[name], bool) or not isinstance(settings[name], int) for name in integer_fields):
         raise ValueError("runtime quality guard integer field is invalid")
     if any(isinstance(settings[name], bool) or not isinstance(settings[name], (int, float)) for name in {"soft_tps", "hard_tps"}):
@@ -202,7 +214,6 @@ def load_runtime_config(base: Config, path: Path) -> Config:
     config = dataclasses.replace(base, **settings)
     config.validate()
     return config
-
 
 class RuntimeConfigReloader:
     def __init__(self, base: Config):
@@ -322,6 +333,10 @@ class ApiClient:
         result = self._request("PATCH", f"{INTERNAL_API_PREFIX}/egress-nodes/batch", {"ids": [node_id], "enabled": enabled})
         return int(result.get("updated") or 0)
 
+    def delete(self, node_id: str) -> int:
+        result = self._request("DELETE", f"{INTERNAL_API_PREFIX}/egress-nodes", {"ids": [node_id]})
+        return int(result.get("deleted") or 0)
+
     def rotate_node(self, node_id: str, old_exit_ip: str = "") -> dict[str, Any]:
         if not self.config.rotation_url:
             raise RuntimeError("rotation endpoint is not configured")
@@ -403,6 +418,7 @@ def default_node_state() -> dict[str, Any]:
         "error_strikes": 0,
         "quarantined_until": 0.0,
         "disabled_by_guard": False,
+        "permanent_disable": False,
         "last_reason": "",
         "last_probe_at": 0.0,
         "last_observed_at": 0.0,
@@ -424,7 +440,7 @@ def default_statistics() -> dict[str, Any]:
         "started_at": time.time(),
         "active": {"total": 0, "healthy": 0, "soft": 0, "hard": 0, "errors": 0, "output_tokens": 0},
         "passive": {"total": 0, "healthy": 0, "soft": 0, "hard": 0, "errors": 0, "output_tokens": 0},
-        "actions": {"quarantined": 0, "restored": 0, "suppressed": 0},
+        "actions": {"quarantined": 0, "restored": 0, "suppressed": 0, "disabled": 0, "deleted": 0},
     }
 
 
@@ -501,6 +517,7 @@ def log_event(event: str, **fields: Any) -> None:
     print(json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")), flush=True)
 
 
+
 class Guard:
     def __init__(self, config: Config, api: ApiClient):
         self.config = config
@@ -512,6 +529,21 @@ class Guard:
         ensure_statistics(self.state)
         self._update_guard_metadata()
         self._save()
+
+    def refresh_runtime_config(self) -> None:
+        try:
+            candidate = load_runtime_config(self.config, self.config.runtime_config_file)
+            if candidate != self.config:
+                self.config = candidate
+                self.api.config = candidate
+                self._save()
+                log_event(
+                    "runtime_config_applied",
+                    mode=candidate.mode,
+                    auto_abnormal_action=candidate.auto_abnormal_action,
+                )
+        except (ValueError, FileNotFoundError, OSError):
+            pass
 
     def _bump_statistic(self, group: str, field: str, amount: int = 1) -> None:
         statistics = ensure_statistics(self.state)
@@ -532,6 +564,7 @@ class Guard:
             "quarantine_seconds": self.config.quarantine_seconds,
             "no_account_backoff_seconds": self.config.no_account_backoff_seconds,
             "min_healthy_nodes": self.config.min_healthy_nodes,
+            "auto_abnormal_action": self.config.auto_abnormal_action,
             "max_output_tokens": self.config.max_output_tokens,
             "fail_closed": self.config.fail_closed,
             "min_generation_ms": self.config.min_generation_ms,
@@ -609,6 +642,81 @@ class Guard:
     @staticmethod
     def _probe_account_unavailable(exc: Exception) -> bool:
         return isinstance(exc, ApiError) and exc.code == "egressQualityProbeNoAccount"
+
+    def _handle_abnormal(self, nodes: list[dict[str, Any]], node: dict[str, Any], reason: str, now: float) -> None:
+        self.refresh_runtime_config()
+        action = str(self.config.auto_abnormal_action or "none")
+        if action == "delete":
+            self._delete_abnormal(nodes, node, reason, now)
+        elif action == "disable":
+            self._disable_abnormal(nodes, node, reason, now)
+        else:
+            self._quarantine(nodes, node, reason, now)
+
+    def _delete_abnormal(self, nodes: list[dict[str, Any]], node: dict[str, Any], reason: str, now: float) -> None:
+        node_id = str(node["id"])
+        protected = set(str(value) for value in self.state.get("protected_node_ids", []))
+        if node_id in protected:
+            self._bump_statistic("actions", "suppressed")
+            log_event("delete_suppressed", node_id=node_id, node_name=node.get("name"), reason=reason, reason_code="protected")
+            return
+        if not self._can_quarantine(nodes, node_id):
+            self._bump_statistic("actions", "suppressed")
+            log_event("delete_suppressed", node_id=node_id, node_name=node.get("name"), reason=reason, reason_code="min_healthy", minimum_healthy=self.config.min_healthy_nodes)
+            return
+        try:
+            deleted = self.api.delete(node_id)
+        except Exception as exc:
+            log_event("delete_failed", node_id=node_id, node_name=node.get("name"), reason=reason, error_type=type(exc).__name__)
+            return
+        if deleted != 1:
+            log_event("delete_not_applied", node_id=node_id, node_name=node.get("name"), reason=reason, deleted=deleted)
+            return
+        nodes[:] = [item for item in nodes if str(item.get("id")) != node_id]
+        state_nodes = self.state.setdefault("nodes", {})
+        state_nodes.pop(node_id, None)
+        self._bump_statistic("actions", "deleted")
+        append_state_event(self.state, "node_deleted", node_id=node_id, node_name=node.get("name"), reason=reason)
+        self._save()
+        log_event("node_deleted", node_id=node_id, node_name=node.get("name"), reason=reason)
+
+    def _disable_abnormal(self, nodes: list[dict[str, Any]], node: dict[str, Any], reason: str, now: float) -> None:
+        node_id = str(node["id"])
+        state = self._state_for(node_id)
+        if not self._can_quarantine(nodes, node_id):
+            self._bump_statistic("actions", "suppressed")
+            log_event("disable_suppressed", node_id=node_id, node_name=node.get("name"), reason=reason, minimum_healthy=self.config.min_healthy_nodes)
+            return
+        previous_state = dict(state)
+        state.update({
+            "active_soft_strikes": 0,
+            "passive_soft_strikes": 0,
+            "error_strikes": 0,
+            "quarantined_until": 0.0,
+            "disabled_by_guard": True,
+            "permanent_disable": True,
+            "last_reason": reason,
+        })
+        self._save()
+        try:
+            updated = self.api.set_enabled(node_id, False)
+        except Exception as exc:
+            state.clear()
+            state.update(previous_state)
+            self._save()
+            log_event("disable_failed", node_id=node_id, node_name=node.get("name"), reason=reason, error_type=type(exc).__name__)
+            return
+        if updated != 1:
+            state.clear()
+            state.update(previous_state)
+            self._save()
+            log_event("disable_not_applied", node_id=node_id, node_name=node.get("name"), reason=reason, updated=updated)
+            return
+        node["enabled"] = False
+        self._bump_statistic("actions", "disabled")
+        append_state_event(self.state, "node_permanently_disabled", node_id=node_id, node_name=node.get("name"), reason=reason)
+        self._save()
+        log_event("node_permanently_disabled", node_id=node_id, node_name=node.get("name"), reason=reason)
 
     def _quarantine(self, nodes: list[dict[str, Any]], node: dict[str, Any], reason: str, now: float) -> None:
         node_id = str(node["id"])
@@ -712,14 +820,14 @@ class Guard:
             state["last_probe_at"] = now
             log_event("quality_probe_failed", node_id=node_id, node_name=node.get("name"), trigger=trigger, error_type=type(exc).__name__, strikes=state["error_strikes"])
             if trigger == "scheduled" and state["error_strikes"] >= self.config.consecutive_errors:
-                self._quarantine(nodes, node, "probe_errors", now)
+                self._handle_abnormal(nodes, node, "probe_errors", now)
             return
         classification, reason = classify_result(result, self.config)
         self._record_probe(node, result, classification, reason, now)
         if classification == "hard" or (
             classification == "soft" and self.config.fail_closed
         ) or int(state.get("active_soft_strikes", 0)) >= self.config.consecutive_soft:
-            self._quarantine(nodes, node, reason, now)
+            self._handle_abnormal(nodes, node, reason, now)
 
     def _recover_quarantined(
         self,
@@ -799,6 +907,8 @@ class Guard:
     def _probe_quarantined(self, node: dict[str, Any], now: float) -> None:
         node_id = str(node["id"])
         state = self._state_for(node_id)
+        if state.get("permanent_disable"):
+            return
         if now < float(state.get("quarantined_until", 0.0)):
             return
         reason = str(state.get("last_reason") or "")
@@ -888,6 +998,7 @@ class Guard:
         return all_nodes, nodes, skip_ids
 
     def run_active_cycle(self) -> None:
+        self.refresh_runtime_config()
         now = time.time()
         all_nodes, nodes, skip_ids = self._prepare_nodes(now)
         for node in nodes:
@@ -992,14 +1103,15 @@ class Guard:
             strikes=int(state.get("passive_soft_strikes", 0)),
         )
         if classification == "hard":
-            self._quarantine(all_nodes, node, reason, now)
+            self._handle_abnormal(all_nodes, node, reason, now)
             return
         if self.config.fail_closed:
-            self._quarantine(all_nodes, node, reason, now)
+            self._handle_abnormal(all_nodes, node, reason, now)
             return
         self._probe_active(all_nodes, node, now, trigger="passive_confirmation")
 
     def run_passive_cycle(self) -> None:
+        self.refresh_runtime_config()
         now = time.time()
         self.state["last_passive_poll_at"] = now
         all_nodes, nodes, _skip_ids = self._prepare_nodes(now)

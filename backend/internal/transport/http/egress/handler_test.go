@@ -104,7 +104,7 @@ func TestUpdateQualityGuardConfigWritesPrivateAtomicFile(t *testing.T) {
 	}
 	recorder := httptest.NewRecorder()
 	context, _ := gin.CreateTestContext(recorder)
-	context.Request = httptest.NewRequest("PUT", "/egress-quality-guard/config", bytes.NewBufferString(`{"mode":"passive","activeIntervalSeconds":3600,"passivePollSeconds":10,"softTPS":400,"hardTPS":900,"consecutiveSoft":3,"consecutiveErrors":4,"quarantineSeconds":600,"minHealthyNodes":2}`))
+	context.Request = httptest.NewRequest("PUT", "/egress-quality-guard/config", bytes.NewBufferString(`{"mode":"passive","activeIntervalSeconds":3600,"passivePollSeconds":10,"softTPS":400,"hardTPS":900,"consecutiveSoft":3,"consecutiveErrors":4,"quarantineSeconds":600,"minHealthyNodes":2,"autoAbnormalAction":"none"}`))
 	context.Request.Header.Set("Content-Type", "application/json")
 	NewHandler(nil, statePath, configPath).updateQualityGuardConfig(context)
 	if recorder.Code != 200 || !strings.Contains(recorder.Body.String(), `"saved":true`) {
@@ -128,6 +128,31 @@ func TestUpdateQualityGuardConfigWritesPrivateAtomicFile(t *testing.T) {
 	}
 }
 
+func TestUpdateQualityGuardConfigAllowsMinHealthyWhenNodeIDsEmpty(t *testing.T) {
+	directory := t.TempDir()
+	statePath := directory + "/state.json"
+	configPath := directory + "/runtime-config.json"
+	// Empty node_ids means manage-all; minHealthyNodes only needs to be >= 1.
+	state := `{"version":1,"guard":{"mode":"hybrid","node_ids":[],"active_interval_seconds":1800,"passive_poll_seconds":5,"soft_tps":500,"hard_tps":1000,"consecutive_soft":2,"consecutive_errors":2,"quarantine_seconds":300,"min_healthy_nodes":1},"nodes":{}}`
+	if err := os.WriteFile(statePath, []byte(state), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = httptest.NewRequest("PUT", "/egress-quality-guard/config", bytes.NewBufferString(`{"mode":"hybrid","activeIntervalSeconds":1800,"passivePollSeconds":5,"softTPS":500,"hardTPS":1000,"consecutiveSoft":2,"consecutiveErrors":2,"quarantineSeconds":300,"minHealthyNodes":1,"autoAbnormalAction":"disable"}`))
+	context.Request.Header.Set("Content-Type", "application/json")
+	NewHandler(nil, statePath, configPath).updateQualityGuardConfig(context)
+	if recorder.Code != 200 || !strings.Contains(recorder.Body.String(), `"saved":true`) {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"auto_abnormal_action":"disable"`) {
+		t.Fatalf("runtime config = %s", data)
+	}
+}
 func TestUpdateQualityGuardConfigRejectsInvalidAndUnknownFields(t *testing.T) {
 	directory := t.TempDir()
 	statePath := directory + "/state.json"

@@ -82,6 +82,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 func (h *Handler) RegisterQualityGuard(router *gin.RouterGroup) {
 	router.GET("/egress-nodes", h.list)
 	router.PATCH("/egress-nodes/batch", h.updateMany)
+	router.DELETE("/egress-nodes", h.deleteMany)
 	router.POST("/egress-nodes/:id/test", h.testNode)
 	router.POST("/egress-nodes/:id/quality-test", h.testQualityGuardNode)
 	router.GET("/egress-operations", h.operationsConfig)
@@ -138,6 +139,7 @@ type qualityGuardConfig struct {
 	ConsecutiveErrors     int      `json:"consecutive_errors"`
 	QuarantineSeconds     int      `json:"quarantine_seconds"`
 	MinHealthyNodes       int      `json:"min_healthy_nodes"`
+	AutoAbnormalAction    string   `json:"auto_abnormal_action"`
 	MaxOutputTokens       int      `json:"max_output_tokens"`
 	Prompt                string   `json:"prompt"`
 	Expected              string   `json:"expected"`
@@ -180,6 +182,33 @@ func (h *Handler) qualityGuardStatus(c *gin.Context) {
 		response.Error(c, http.StatusServiceUnavailable, "qualityGuardUnavailable", "质量守护状态暂不可用")
 		return
 	}
+	// Runtime-config is the source of truth for editable policy. Sidecar state may lag
+	// while a long probe cycle is in progress, so overlay saved settings for the UI.
+	mode := state.Guard.Mode
+	activeInterval := state.Guard.ActiveIntervalSeconds
+	passivePoll := state.Guard.PassivePollSeconds
+	softTPS := state.Guard.SoftTPS
+	hardTPS := state.Guard.HardTPS
+	consecutiveSoft := state.Guard.ConsecutiveSoft
+	consecutiveErrors := state.Guard.ConsecutiveErrors
+	quarantineSeconds := state.Guard.QuarantineSeconds
+	minHealthy := state.Guard.MinHealthyNodes
+	autoAction := state.Guard.AutoAbnormalAction
+	if runtime, ok := loadQualityGuardRuntimeConfig(h.guardConfigPath); ok {
+		mode = runtime.Settings.Mode
+		activeInterval = runtime.Settings.ActiveIntervalSeconds
+		passivePoll = runtime.Settings.PassivePollSeconds
+		softTPS = runtime.Settings.SoftTPS
+		hardTPS = runtime.Settings.HardTPS
+		consecutiveSoft = runtime.Settings.ConsecutiveSoft
+		consecutiveErrors = runtime.Settings.ConsecutiveErrors
+		quarantineSeconds = runtime.Settings.QuarantineSeconds
+		minHealthy = runtime.Settings.MinHealthyNodes
+		autoAction = runtime.Settings.AutoAbnormalAction
+	}
+	if autoAction == "" {
+		autoAction = "none"
+	}
 	payload := gin.H{
 		"available":         true,
 		"editable":          h.guardConfigPath != "",
@@ -188,12 +217,13 @@ func (h *Handler) qualityGuardStatus(c *gin.Context) {
 		"lastActiveCycleAt": state.LastActiveCycleAt,
 		"lastPassivePollAt": state.LastPassivePollAt,
 		"config": gin.H{
-			"mode": state.Guard.Mode, "model": state.Guard.Model,
-			"node_ids": state.Guard.NodeIDs, "active_interval_seconds": state.Guard.ActiveIntervalSeconds,
-			"passive_poll_seconds": state.Guard.PassivePollSeconds, "soft_tps": state.Guard.SoftTPS,
-			"hard_tps": state.Guard.HardTPS, "consecutive_soft": state.Guard.ConsecutiveSoft,
-			"consecutive_errors": state.Guard.ConsecutiveErrors, "quarantine_seconds": state.Guard.QuarantineSeconds,
-			"min_healthy_nodes": state.Guard.MinHealthyNodes, "max_output_tokens": state.Guard.MaxOutputTokens,
+			"mode": mode, "model": state.Guard.Model,
+			"node_ids": state.Guard.NodeIDs, "active_interval_seconds": activeInterval,
+			"passive_poll_seconds": passivePoll, "soft_tps": softTPS,
+			"hard_tps": hardTPS, "consecutive_soft": consecutiveSoft,
+			"consecutive_errors": consecutiveErrors, "quarantine_seconds": quarantineSeconds,
+			"min_healthy_nodes": minHealthy, "auto_abnormal_action": autoAction,
+			"max_output_tokens": state.Guard.MaxOutputTokens,
 		},
 		"nodes": state.Nodes, "protectedNodeIds": state.ProtectedNodeIDs, "recentEvents": state.RecentEvents,
 	}
@@ -213,6 +243,7 @@ type qualityGuardConfigRequest struct {
 	ConsecutiveErrors     int     `json:"consecutiveErrors"`
 	QuarantineSeconds     int     `json:"quarantineSeconds"`
 	MinHealthyNodes       int     `json:"minHealthyNodes"`
+	AutoAbnormalAction    string  `json:"autoAbnormalAction"`
 }
 
 type qualityGuardRuntimeConfigFile struct {
@@ -230,6 +261,7 @@ type qualityGuardRuntimeConfigSettings struct {
 	ConsecutiveErrors     int     `json:"consecutive_errors"`
 	QuarantineSeconds     int     `json:"quarantine_seconds"`
 	MinHealthyNodes       int     `json:"min_healthy_nodes"`
+	AutoAbnormalAction    string  `json:"auto_abnormal_action"`
 }
 
 func (h *Handler) updateQualityGuardConfig(c *gin.Context) {
@@ -258,6 +290,7 @@ func (h *Handler) updateQualityGuardConfig(c *gin.Context) {
 		PassivePollSeconds: request.PassivePollSeconds, SoftTPS: request.SoftTPS, HardTPS: request.HardTPS,
 		ConsecutiveSoft: request.ConsecutiveSoft, ConsecutiveErrors: request.ConsecutiveErrors,
 		QuarantineSeconds: request.QuarantineSeconds, MinHealthyNodes: request.MinHealthyNodes,
+		AutoAbnormalAction: request.AutoAbnormalAction,
 	}}
 	if err := saveQualityGuardRuntimeConfig(h.guardConfigPath, value); err != nil {
 		response.Error(c, http.StatusServiceUnavailable, "qualityGuardConfigWriteFailed", "质量守护策略保存失败")
@@ -285,10 +318,38 @@ func (r qualityGuardConfigRequest) validate(nodeCount int) error {
 	if r.QuarantineSeconds < 30 || r.QuarantineSeconds > 86400 {
 		return errors.New("隔离时长必须在 30 到 86400 秒之间")
 	}
-	if r.MinHealthyNodes < 1 || r.MinHealthyNodes > nodeCount {
+	// nodeCount==0 means "manage all nodes" (no fixed node_ids list); only require >= 1.
+	// When node_ids is configured, minHealthy must stay within that managed set.
+	if r.MinHealthyNodes < 1 || (nodeCount > 0 && r.MinHealthyNodes > nodeCount) {
 		return errors.New("最少保留节点必须在受管节点数量范围内")
 	}
+	if r.AutoAbnormalAction != "none" && r.AutoAbnormalAction != "disable" && r.AutoAbnormalAction != "delete" {
+		return errors.New("异常自动处理动作无效")
+	}
 	return nil
+}
+
+func loadQualityGuardRuntimeConfig(path string) (qualityGuardRuntimeConfigFile, bool) {
+	if strings.TrimSpace(path) == "" {
+		return qualityGuardRuntimeConfigFile{}, false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return qualityGuardRuntimeConfigFile{}, false
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 1<<20))
+	if err != nil || len(data) == 0 {
+		return qualityGuardRuntimeConfigFile{}, false
+	}
+	var value qualityGuardRuntimeConfigFile
+	if json.Unmarshal(data, &value) != nil || value.Version != 1 || value.Settings.Mode == "" {
+		return qualityGuardRuntimeConfigFile{}, false
+	}
+	if value.Settings.AutoAbnormalAction == "" {
+		value.Settings.AutoAbnormalAction = "none"
+	}
+	return value, true
 }
 
 func saveQualityGuardRuntimeConfig(path string, value qualityGuardRuntimeConfigFile) error {

@@ -6,6 +6,7 @@ FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS frontend-builder
 
 WORKDIR /src/frontend
 RUN corepack enable
+ENV npm_config_registry=https://registry.npmmirror.com
 
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN --mount=type=cache,id=grok2api-pnpm,target=/pnpm/store \
@@ -27,6 +28,8 @@ FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS backend-builder
 
 ARG TARGETOS
 ARG TARGETARCH
+ARG GOPROXY=https://goproxy.cn,direct
+ENV GOPROXY=$GOPROXY
 
 WORKDIR /src/backend
 RUN apk add --no-cache ca-certificates git

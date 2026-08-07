@@ -23,7 +23,7 @@ def config(**overrides):
         request_timeout_seconds=120, soft_tps=500.0, hard_tps=1000.0,
         consecutive_soft=2, consecutive_errors=2, quarantine_seconds=300,
         no_account_backoff_seconds=300,
-        min_healthy_nodes=3, max_output_tokens=384, prompt="probe", expected="QUALITY_OK",
+        min_healthy_nodes=3, max_output_tokens=384, auto_abnormal_action="none", prompt="probe", expected="QUALITY_OK",
         fail_closed=False, min_generation_ms=1000, rotation_url="", rotation_token="",
         rotation_timeout_seconds=45, rotatable_node_ids=(),
         state_file=Path("/tmp/state.json"), lock_file=Path("/tmp/lock"),
@@ -113,7 +113,7 @@ class ConfigTests(unittest.TestCase):
     def test_runtime_config_overrides_only_strategy_fields(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "runtime-config.json"
-            path.write_text('{"version":1,"settings":{"mode":"passive","active_interval_seconds":3600,"passive_poll_seconds":10,"soft_tps":400,"hard_tps":900,"consecutive_soft":3,"consecutive_errors":4,"quarantine_seconds":600,"min_healthy_nodes":2}}', encoding="utf-8")
+            path.write_text('{"version":1,"settings":{"mode":"passive","active_interval_seconds":3600,"passive_poll_seconds":10,"soft_tps":400,"hard_tps":900,"consecutive_soft":3,"consecutive_errors":4,"quarantine_seconds":600,"min_healthy_nodes":2,"auto_abnormal_action":"none"}}', encoding="utf-8")
             base = config(runtime_config_file=path, node_ids=("1", "2", "3"))
             loaded = quality_guard.load_runtime_config(base, path)
             self.assertEqual((loaded.mode, loaded.soft_tps, loaded.quarantine_seconds), ("passive", 400, 600))

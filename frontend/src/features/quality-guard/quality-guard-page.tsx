@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient, type UseMutationResult } from "@tanstack/react-query";
-import { Activity, AlertTriangle, BarChart3, Bot, Coins, Eye, Gauge, MoreHorizontal, Pencil, Plus, Power, PowerOff, RefreshCw, RotateCcw, RotateCw, Shield, ShieldCheck, ShieldX, TimerReset, Trash2, Zap } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { Activity, AlertTriangle, BarChart3, Bot, Coins, Eye, Filter, Gauge, MoreHorizontal, Pencil, Plus, Power, PowerOff, RefreshCw, RotateCcw, RotateCw, Shield, ShieldCheck, ShieldX, TimerReset, Trash2, Zap } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -35,6 +35,8 @@ export function QualityGuardPage() {
   const [nodeForm, setNodeForm] = useState<EgressNodeInput>(emptyNodeInput());
   const [deletingNodes, setDeletingNodes] = useState<EgressNodeDTO[]>([]);
   const [selectedNodeIDs, setSelectedNodeIDs] = useState<Set<string>>(() => new Set());
+  const [statusFilter, setStatusFilter] = useState<"all" | "healthy" | "soft" | "hard" | "quarantined" | "disabled">("all");
+  const [autoAbnormalAction, setAutoAbnormalAction] = useState<"none" | "disable" | "delete">("none");
   const statusQuery = useQuery({
     queryKey: ["quality-guard"],
     queryFn: getQualityGuardStatus,
@@ -45,6 +47,51 @@ export function QualityGuardPage() {
     queryFn: () => listAllEgressNodes({ scope: "grok_build" }),
     refetchInterval: 15_000,
   });
+  useEffect(() => {
+    const action = statusQuery.data?.config?.auto_abnormal_action;
+    if (action === "none" || action === "disable" || action === "delete") {
+      setAutoAbnormalAction(action);
+    }
+  }, [statusQuery.data?.config?.auto_abnormal_action]);
+
+  const autoActionMutation = useMutation({
+    mutationFn: async (action: "none" | "disable" | "delete") => {
+      const status = statusQuery.data;
+      if (!status?.available || !status.config) {
+        throw new Error("quality guard unavailable");
+      }
+      const policy: QualityGuardPolicy = {
+        mode: status.config.mode,
+        activeIntervalSeconds: status.config.active_interval_seconds,
+        passivePollSeconds: status.config.passive_poll_seconds,
+        softTPS: status.config.soft_tps,
+        hardTPS: status.config.hard_tps,
+        consecutiveSoft: status.config.consecutive_soft,
+        consecutiveErrors: status.config.consecutive_errors,
+        quarantineSeconds: status.config.quarantine_seconds,
+        minHealthyNodes: (() => {
+          const configured = status.config.node_ids?.length ?? 0;
+          const current = status.config.min_healthy_nodes;
+          if (!Number.isFinite(current) || current < 1) return 1;
+          if (configured > 0) return Math.min(current, configured);
+          return current;
+        })(),
+        autoAbnormalAction: action,
+      };
+      return updateQualityGuardPolicy(policy);
+    },
+    onSuccess: (_data, action) => {
+      setAutoAbnormalAction(action);
+      void statusQuery.refetch();
+      toast.success(t("qualityGuard.autoActionSaved"));
+    },
+    onError: (error) => toast.error(error instanceof Error ? error.message : t("settings.egress.operationFailed")),
+  });
+
+  const applyAutoAction = (action: "none" | "disable" | "delete") => {
+    setAutoAbnormalAction(action);
+    autoActionMutation.mutate(action);
+  };
   const testMutation = useMutation({
     mutationFn: ({ nodeId, status }: { nodeId: string; status: QualityGuardStatus }) => runQualityTest(nodeId, status),
     onMutate: () => toast.loading(t("qualityGuard.testing"), { id: NODE_ACTION_TOAST_ID }),
@@ -131,7 +178,31 @@ export function QualityGuardPage() {
   const status = statusQuery.data;
   const nodes = nodesQuery.data?.items ?? [];
   const protectedNodeIDs = new Set(status?.protectedNodeIds ?? []);
-  const selectableNodes = nodes.filter((node) => !protectedNodeIDs.has(node.id));
+  const guardedNodes = status?.nodes ?? {};
+  const fresh = isFresh(status);
+  const quarantined = Object.values(guardedNodes).filter((node) => node.disabled_by_guard).length;
+  const enabled = nodes.filter((node) => node.enabled).length;
+
+  const getNodeQualityStatus = (node: EgressNodeDTO, state?: QualityGuardNodeState): "healthy" | "soft" | "hard" | "quarantined" | "disabled" | "unknown" => {
+    if (state?.disabled_by_guard || (state?.quarantined_until && state.quarantined_until > Date.now() / 1000)) return "quarantined";
+    if (!node.enabled) return "disabled";
+    const classification = state?.last_classification;
+    if (classification === "hard" || classification === "soft" || classification === "healthy") return classification;
+    return "unknown";
+  };
+
+  const filteredNodes = nodes.filter((node) => {
+    if (statusFilter === "all") return true;
+    const state = guardedNodes[node.id] ?? manualResults[node.id];
+    return getNodeQualityStatus(node, state) === statusFilter;
+  });
+  const selectableNodes = filteredNodes.filter((node) => !protectedNodeIDs.has(node.id));
+  const abnormalNodes = nodes.filter((node) => {
+    if (protectedNodeIDs.has(node.id)) return false;
+    const state = guardedNodes[node.id] ?? manualResults[node.id];
+    const status = getNodeQualityStatus(node, state);
+    return status === "quarantined" || status === "hard" || status === "soft";
+  });
   const selectedNodes = selectableNodes.filter((node) => selectedNodeIDs.has(node.id));
   const allNodesSelected = selectableNodes.length > 0 && selectedNodes.length === selectableNodes.length;
   const toggleAllNodes = (checked: boolean) => setSelectedNodeIDs(checked ? new Set(selectableNodes.map((node) => node.id)) : new Set());
@@ -141,10 +212,6 @@ export function QualityGuardPage() {
     else next.delete(node.id);
     return next;
   });
-  const fresh = isFresh(status);
-  const guardedNodes = status?.nodes ?? {};
-  const quarantined = Object.values(guardedNodes).filter((node) => node.disabled_by_guard).length;
-  const enabled = nodes.filter((node) => node.enabled).length;
 
   return (
     <div className="space-y-6">
@@ -178,6 +245,34 @@ export function QualityGuardPage() {
               </div>
               <div className="flex flex-wrap items-center gap-1.5 self-start sm:self-auto sm:justify-end">
                 <span className="mr-1 hidden text-xs text-muted-foreground lg:inline">{t("qualityGuard.updatedAt", { time: formatTime(status.updatedAt, i18n.language) })}</span>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="outline" size="sm">
+                      <Filter className="mr-2 h-4 w-4" />
+                      {statusFilter === "all" ? t("qualityGuard.statusFilterAll") : statusFilter === "disabled" ? t("common.disabled") : t(`qualityGuard.${statusFilter}`)}
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onClick={() => { setStatusFilter("all"); setSelectedNodeIDs(new Set()); }}>
+                      {t("qualityGuard.statusFilterAll")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => { setStatusFilter("healthy"); setSelectedNodeIDs(new Set()); }}>
+                      {t("qualityGuard.healthy")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => { setStatusFilter("soft"); setSelectedNodeIDs(new Set()); }}>
+                      {t("qualityGuard.soft")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => { setStatusFilter("hard"); setSelectedNodeIDs(new Set()); }}>
+                      {t("qualityGuard.hard")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => { setStatusFilter("quarantined"); setSelectedNodeIDs(new Set()); }}>
+                      {t("qualityGuard.quarantined")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => { setStatusFilter("disabled"); setSelectedNodeIDs(new Set()); }}>
+                      {t("common.disabled")}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
                 {selectedNodes.length > 0 ? <>
                   <span className="mr-1 text-xs text-muted-foreground">{t("common.selectedCount", { count: selectedNodes.length })}</span>
                   <Button type="button" variant="secondary" size="sm" disabled={batchToggleMutation.isPending || selectedNodes.every((node) => node.enabled)} onClick={() => batchToggleMutation.mutate({ nodes: selectedNodes, enabled: true })}><Power />{t("common.enable")}</Button>
@@ -185,6 +280,38 @@ export function QualityGuardPage() {
                   <Button type="button" variant="secondary" size="sm" className="bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive" disabled={deleteNodeMutation.isPending} onClick={() => setDeletingNodes(selectedNodes)}><Trash2 />{t("common.delete")}</Button>
                 </> : null}
                 <Button type="button" variant="ghost" size="icon" className="size-8" onClick={() => void nodesQuery.refetch()} disabled={nodesQuery.isFetching} aria-label={t("qualityGuard.refreshNodes")} title={t("qualityGuard.refreshNodes")}><RefreshCw className={cn("size-4", nodesQuery.isFetching && "animate-spin")} /></Button>
+                <div className="flex items-center gap-2 rounded-md border px-2 py-1" title={t("qualityGuard.autoAbnormalHelp")}>
+                  <label className="flex items-center gap-1.5 text-sm">
+                    <Checkbox
+                      checked={autoAbnormalAction !== "none"}
+                      disabled={!status.editable || autoActionMutation.isPending}
+                      onCheckedChange={(checked) => applyAutoAction(checked === true ? (autoAbnormalAction === "delete" ? "delete" : "disable") : "none")}
+                    />
+                    <span>{t("qualityGuard.autoAbnormal")}</span>
+                  </label>
+                  <select
+                    value={autoAbnormalAction === "none" ? "disable" : autoAbnormalAction}
+                    disabled={autoAbnormalAction === "none" || !status.editable || autoActionMutation.isPending}
+                    onChange={(event) => applyAutoAction(event.target.value as "disable" | "delete")}
+                    className="h-7 rounded-md border border-input bg-background px-2 text-xs disabled:opacity-50"
+                    aria-label={t("qualityGuard.autoAbnormalAction")}
+                  >
+                    <option value="disable">{t("qualityGuard.autoDisable")}</option>
+                    <option value="delete">{t("qualityGuard.autoDelete")}</option>
+                  </select>
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive"
+                  disabled={abnormalNodes.length === 0 || deleteNodeMutation.isPending}
+                  onClick={() => setDeletingNodes(abnormalNodes)}
+                  title={t("qualityGuard.deleteAbnormalHelp")}
+                >
+                  <Trash2 />
+                  {t("qualityGuard.deleteAbnormal", { count: abnormalNodes.length })}
+                </Button>
                 <Button type="button" size="sm" onClick={openCreateNode}><Plus />{t("settings.egress.add")}</Button>
               </div>
             </div>
@@ -198,7 +325,7 @@ export function QualityGuardPage() {
                   <TableHead>{t("qualityGuard.lastObserved")}</TableHead><TableHead className="w-48 text-right">{t("common.actions")}</TableHead>
                 </TableRow></TableHeader>
                 <TableBody>
-                  {nodes.map((node) => <NodeRow key={node.id} node={node} protectedNode={protectedNodeIDs.has(node.id)} selected={selectedNodeIDs.has(node.id)} onSelect={(checked) => toggleSelectedNode(node, checked)} state={manualResults[node.id] ?? guardedNodes[node.id]} locale={i18n.language} status={status} testMutation={testMutation} toggleMutation={toggleNodeMutation} onEdit={openEditNode} onDelete={(value) => setDeletingNodes([value])} />)}
+                  {filteredNodes.map((node) => <NodeRow key={node.id} node={node} protectedNode={protectedNodeIDs.has(node.id)} selected={selectedNodeIDs.has(node.id)} onSelect={(checked) => toggleSelectedNode(node, checked)} state={manualResults[node.id] ?? guardedNodes[node.id]} locale={i18n.language} status={status} testMutation={testMutation} toggleMutation={toggleNodeMutation} onEdit={openEditNode} onDelete={(value) => setDeletingNodes([value])} />)}
                 </TableBody>
               </Table>
             </div>
@@ -214,7 +341,17 @@ export function QualityGuardPage() {
             <AlertDialogContent>
               <AlertDialogHeader>
                 <AlertDialogTitle>{deletingNodes.length > 1 ? t("qualityGuard.deleteNodesTitle", { count: deletingNodes.length }) : t("qualityGuard.deleteNodeTitle")}</AlertDialogTitle>
-                <AlertDialogDescription>{deletingNodes.length > 1 ? t("qualityGuard.deleteNodesDescription", { count: deletingNodes.length }) : t("qualityGuard.deleteNodeDescription", { name: deletingNodes[0]?.name ?? "" })}</AlertDialogDescription>
+                <AlertDialogDescription>
+                  {deletingNodes.length > 1
+                    ? (deletingNodes.every((node) => {
+                        const state = guardedNodes[node.id] ?? manualResults[node.id];
+                        const status = getNodeQualityStatus(node, state);
+                        return status === "quarantined" || status === "hard" || status === "soft";
+                      })
+                        ? t("qualityGuard.deleteAbnormalDescription", { count: deletingNodes.length })
+                        : t("qualityGuard.deleteNodesDescription", { count: deletingNodes.length }))
+                    : t("qualityGuard.deleteNodeDescription", { name: deletingNodes[0]?.name ?? "" })}
+                </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel disabled={deleteNodeMutation.isPending}>{t("common.cancel")}</AlertDialogCancel>
@@ -404,18 +541,21 @@ const policySchema = z.object({
   consecutiveErrors: z.number().int().min(1).max(20),
   quarantineSeconds: z.number().int().min(30).max(86400),
   minHealthyNodes: z.number().int().min(1).max(1000),
+  autoAbnormalAction: z.enum(["none", "disable", "delete"]),
 }).refine((value) => value.softTPS < value.hardTPS, { path: ["hardTPS"], message: "softThresholdMustBeLower" });
 
 const DEFAULT_POLICY: QualityGuardPolicy = {
   mode: "hybrid", activeIntervalSeconds: 1800, passivePollSeconds: 5,
   softTPS: 500, hardTPS: 1000, consecutiveSoft: 2, consecutiveErrors: 2,
-  quarantineSeconds: 300, minHealthyNodes: 3,
+  quarantineSeconds: 300, minHealthyNodes: 3, autoAbnormalAction: "none",
 };
 
 function PolicyEditor({ open, onOpenChange, status }: { open: boolean; onOpenChange: (open: boolean) => void; status: QualityGuardStatus }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const nodeCount = status.config?.node_ids.length ?? 1;
+  const configuredNodeCount = status.config?.node_ids?.length ?? 0;
+  // Empty node_ids means "manage all nodes"; don't force an artificial upper bound of 1.
+  const nodeCount = configuredNodeCount > 0 ? configuredNodeCount : 1000;
   const form = useForm<QualityGuardPolicy>({ resolver: zodResolver(policySchema), defaultValues: policyFromStatus(status) });
   const mode = useWatch({ control: form.control, name: "mode" });
   const softTPS = useWatch({ control: form.control, name: "softTPS" });
@@ -477,7 +617,15 @@ function policyFromStatus(status: QualityGuardStatus): QualityGuardPolicy {
     mode: config.mode, activeIntervalSeconds: config.active_interval_seconds,
     passivePollSeconds: config.passive_poll_seconds, softTPS: config.soft_tps, hardTPS: config.hard_tps,
     consecutiveSoft: config.consecutive_soft, consecutiveErrors: config.consecutive_errors,
-    quarantineSeconds: config.quarantine_seconds, minHealthyNodes: config.min_healthy_nodes,
+    quarantineSeconds: config.quarantine_seconds,
+    minHealthyNodes: (() => {
+      const configured = config.node_ids?.length ?? 0;
+      const current = config.min_healthy_nodes;
+      if (!Number.isFinite(current) || current < 1) return 1;
+      if (configured > 0) return Math.min(current, configured);
+      return current;
+    })(),
+    autoAbnormalAction: config.auto_abnormal_action === "disable" || config.auto_abnormal_action === "delete" ? config.auto_abnormal_action : "none",
   };
 }
 
@@ -491,7 +639,7 @@ function isFresh(status?: QualityGuardStatus): boolean {
   const expectedUpdateSeconds = status.config.mode === "active"
     ? status.config.active_interval_seconds
     : status.config.passive_poll_seconds;
-  return Date.now() / 1000 - status.updatedAt < Math.max(60, expectedUpdateSeconds * 3);
+  return Date.now() / 1000 - status.updatedAt < Math.max(180, expectedUpdateSeconds * 3);
 }
 function qualityTestState(result: QualityTestResult, status: QualityGuardStatus): QualityGuardNodeState {
   const softTPS = status.config?.soft_tps ?? 500;
@@ -515,3 +663,4 @@ function formatTPS(value: number): string { return `${new Intl.NumberFormat(unde
 function formatCount(value: number, locale: string): string { return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value); }
 function formatDuration(seconds: number): string { if (seconds < 60) return `${seconds}s`; if (seconds % 3600 === 0) return `${seconds / 3600}h`; return `${seconds / 60}m`; }
 function formatTime(value: number | undefined, locale: string): string { return value ? new Intl.DateTimeFormat(locale, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(value * 1000)) : "-"; }
+

@@ -11,6 +11,7 @@ export type QualityGuardPolicy = {
   consecutiveErrors: number;
   quarantineSeconds: number;
   minHealthyNodes: number;
+  autoAbnormalAction: "none" | "disable" | "delete";
 };
 
 export type QualityGuardNodeState = {
@@ -75,6 +76,7 @@ export type QualityGuardStatus = {
     consecutive_errors: number;
     quarantine_seconds: number;
     min_healthy_nodes: number;
+    auto_abnormal_action?: "none" | "disable" | "delete";
     max_output_tokens: number;
   };
   nodes?: Record<string, QualityGuardNodeState>;
@@ -109,7 +111,9 @@ const configValidator = hasShape({
   mode: isOneOf("active", "passive", "hybrid"), model: isString,
   node_ids: isArrayOf(isString), active_interval_seconds: isNumber, passive_poll_seconds: isNumber,
   soft_tps: isNumber, hard_tps: isNumber, consecutive_soft: isNumber, consecutive_errors: isNumber,
-  quarantine_seconds: isNumber, min_healthy_nodes: isNumber, max_output_tokens: isNumber,
+  quarantine_seconds: isNumber, min_healthy_nodes: isNumber,
+  auto_abnormal_action: isOptional(isOneOf("none", "disable", "delete")),
+  max_output_tokens: isNumber,
 });
 const detectionStatsValidator = hasShape({
   total: isNumber, healthy: isNumber, soft: isNumber, hard: isNumber,
