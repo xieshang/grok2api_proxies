@@ -17,8 +17,10 @@ import os
 import random
 import signal
 import ssl
+import statistics
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -84,6 +86,7 @@ class Config:
     state_file: Path
     lock_file: Path
     runtime_config_file: Path
+    reset_command_file: Path
 
     @classmethod
     def from_bootstrap(cls, path: Path = BOOTSTRAP_FILE) -> "Config":
@@ -136,6 +139,7 @@ class Config:
             state_file=Path("/var/lib/grok2api-quality-guard/state.json"),
             lock_file=Path("/var/lib/grok2api-quality-guard/guard.lock"),
             runtime_config_file=Path("/var/lib/grok2api-quality-guard/runtime-config.json"),
+            reset_command_file=Path("/var/lib/grok2api-quality-guard/reset.json"),
         )
         config.validate()
         return config
@@ -522,6 +526,7 @@ class Guard:
     def __init__(self, config: Config, api: ApiClient):
         self.config = config
         self.api = api
+        self.state_lock = threading.RLock()
         self.state = load_state(config.state_file)
         self._resolved_node_ids = list(config.node_ids)
         self.state.setdefault("started_at", time.time())
@@ -574,8 +579,50 @@ class Guard:
         }
 
     def _save(self) -> None:
-        self._update_guard_metadata()
-        save_state(self.config.state_file, self.state)
+        with self.state_lock:
+            self._update_guard_metadata()
+            save_state(self.config.state_file, self.state)
+
+    def handle_reset_commands(self) -> None:
+        with self.state_lock:
+            self._handle_reset_commands_locked()
+
+    def _handle_reset_commands_locked(self) -> None:
+        path = self.config.reset_command_file
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as exc:
+            log_event("reset_command_invalid", error_type=type(exc).__name__)
+            return
+        node_ids = list(dict.fromkeys(str(value).strip() for value in payload.get("ids", []) if str(value).strip()))
+        if not node_ids:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            return
+        state_nodes = self.state.setdefault("nodes", {})
+        for node_id in node_ids:
+            previous = state_nodes.get(node_id) or {}
+            state_nodes[node_id] = default_node_state()
+            append_state_event(self.state, "node_reset", node_id=node_id, reason="manual_reset")
+            if bool(previous.get("disabled_by_guard")) or bool(previous.get("permanent_disable")):
+                try:
+                    updated = self.api.set_enabled(node_id, True)
+                except Exception as exc:
+                    log_event("reset_enable_failed", node_id=node_id, error_type=type(exc).__name__)
+                    continue
+                if updated != 1:
+                    log_event("reset_enable_not_applied", node_id=node_id, updated=updated)
+            log_event("node_reset", node_id=node_id)
+        self._save()
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
     def _state_for(self, node_id: str) -> dict[str, Any]:
         nodes = self.state.setdefault("nodes", {})
@@ -1191,6 +1238,19 @@ def main(argv: list[str] | None = None) -> int:
         node_count=len(config.node_ids),
         model=config.model,
     )
+
+    # Reset commands must be honored even while a long probe cycle is blocking
+    # the main loop, so a dedicated daemon thread watches the command file.
+    def poll_reset_commands() -> None:
+        while not stopping:
+            try:
+                guard.handle_reset_commands()
+            except Exception as exc:
+                log_event("reset_command_failed", error_type=type(exc).__name__)
+            time.sleep(0.5)
+
+    threading.Thread(target=poll_reset_commands, name="reset-command-watcher", daemon=True).start()
+
     while not stopping:
         now = time.monotonic()
         next_config, changed, runtime_error = reloader.reload()

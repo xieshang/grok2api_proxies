@@ -1,0 +1,3 @@
+# 这些文件在容器内直接执行，必须保持 LF 行尾（CRLF 会破坏 shebang）。
+docker/entrypoint.sh text eol=lf
+tools/egress-quality-guard/*.py text eol=lf

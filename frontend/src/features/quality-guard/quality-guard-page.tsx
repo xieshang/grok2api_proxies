@@ -18,7 +18,7 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { getQualityGuardStatus, runQualityTest, updateQualityGuardPolicy, type QualityGuardEvent, type QualityGuardNodeState, type QualityGuardPolicy, type QualityGuardStatistics, type QualityGuardStatus, type QualityTestResult } from "@/features/quality-guard/quality-guard-api";
+import { getQualityGuardStatus, resetQualityGuardNodes, runQualityTest, updateQualityGuardPolicy, type QualityGuardEvent, type QualityGuardNodeState, type QualityGuardPolicy, type QualityGuardStatistics, type QualityGuardStatus, type QualityTestResult } from "@/features/quality-guard/quality-guard-api";
 import { createEgressNode, deleteEgressNodes, listAllEgressNodes, updateEgressNode, updateEgressNodesEnabled, type EgressNodeDTO, type EgressNodeInput } from "@/features/settings/settings-api";
 import { ErrorState } from "@/shared/components/data-state";
 import { PageHeader } from "@/shared/components/page-header";
@@ -34,6 +34,7 @@ export function QualityGuardPage() {
   const [editingNode, setEditingNode] = useState<EgressNodeDTO | null | undefined>(undefined);
   const [nodeForm, setNodeForm] = useState<EgressNodeInput>(emptyNodeInput());
   const [deletingNodes, setDeletingNodes] = useState<EgressNodeDTO[]>([]);
+  const [resettingNodes, setResettingNodes] = useState<EgressNodeDTO[]>([]);
   const [selectedNodeIDs, setSelectedNodeIDs] = useState<Set<string>>(() => new Set());
   const [statusFilter, setStatusFilter] = useState<"all" | "healthy" | "soft" | "hard" | "quarantined" | "disabled">("all");
   const [autoAbnormalAction, setAutoAbnormalAction] = useState<"none" | "disable" | "delete">("none");
@@ -150,6 +151,20 @@ export function QualityGuardPage() {
       setSelectedNodeIDs(new Set());
       void refreshNodeQueries();
       toast.success(t("settings.egress.deleted"), { id: NODE_ACTION_TOAST_ID });
+    },
+    onError: (error) => toast.error(error instanceof Error ? error.message : t("settings.egress.operationFailed"), { id: NODE_ACTION_TOAST_ID }),
+  });
+  const resetNodeMutation = useMutation({
+    mutationFn: (nodes: EgressNodeDTO[]) => resetQualityGuardNodes(nodes.map((node) => node.id)),
+    onSuccess: () => {
+      setResettingNodes([]);
+      setSelectedNodeIDs(new Set());
+      void refreshNodeQueries();
+      // The sidecar applies the reset asynchronously (command file polling),
+      // so refetch again once it has re-enabled the nodes.
+      window.setTimeout(() => void refreshNodeQueries(), 1_500);
+      window.setTimeout(() => void refreshNodeQueries(), 4_000);
+      toast.success(t("qualityGuard.nodesReset"), { id: NODE_ACTION_TOAST_ID });
     },
     onError: (error) => toast.error(error instanceof Error ? error.message : t("settings.egress.operationFailed"), { id: NODE_ACTION_TOAST_ID }),
   });
@@ -277,6 +292,7 @@ export function QualityGuardPage() {
                   <span className="mr-1 text-xs text-muted-foreground">{t("common.selectedCount", { count: selectedNodes.length })}</span>
                   <Button type="button" variant="secondary" size="sm" disabled={batchToggleMutation.isPending || selectedNodes.every((node) => node.enabled)} onClick={() => batchToggleMutation.mutate({ nodes: selectedNodes, enabled: true })}><Power />{t("common.enable")}</Button>
                   <Button type="button" variant="secondary" size="sm" disabled={batchToggleMutation.isPending || selectedNodes.every((node) => !node.enabled)} onClick={() => batchToggleMutation.mutate({ nodes: selectedNodes, enabled: false })}><PowerOff />{t("common.disable")}</Button>
+                  <Button type="button" variant="secondary" size="sm" disabled={resetNodeMutation.isPending} onClick={() => setResettingNodes(selectedNodes)}><RotateCcw />{t("qualityGuard.resetNodes")}</Button>
                   <Button type="button" variant="secondary" size="sm" className="bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive" disabled={deleteNodeMutation.isPending} onClick={() => setDeletingNodes(selectedNodes)}><Trash2 />{t("common.delete")}</Button>
                 </> : null}
                 <Button type="button" variant="ghost" size="icon" className="size-8" onClick={() => void nodesQuery.refetch()} disabled={nodesQuery.isFetching} aria-label={t("qualityGuard.refreshNodes")} title={t("qualityGuard.refreshNodes")}><RefreshCw className={cn("size-4", nodesQuery.isFetching && "animate-spin")} /></Button>
@@ -356,6 +372,22 @@ export function QualityGuardPage() {
               <AlertDialogFooter>
                 <AlertDialogCancel disabled={deleteNodeMutation.isPending}>{t("common.cancel")}</AlertDialogCancel>
                 <AlertDialogAction className="bg-destructive text-white hover:bg-destructive/90" disabled={deleteNodeMutation.isPending || deletingNodes.length === 0} onClick={(event) => { event.preventDefault(); if (deletingNodes.length > 0) deleteNodeMutation.mutate(deletingNodes); }}>{deleteNodeMutation.isPending ? <Spinner /> : null}{t("common.delete")}</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+          <AlertDialog open={resettingNodes.length > 0} onOpenChange={(open) => { if (!open && !resetNodeMutation.isPending) setResettingNodes([]); }}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>{resettingNodes.length > 1 ? t("qualityGuard.resetNodesTitle", { count: resettingNodes.length }) : t("qualityGuard.resetNodeTitle")}</AlertDialogTitle>
+                <AlertDialogDescription>
+                  {resettingNodes.length > 1
+                    ? t("qualityGuard.resetNodesDescription", { count: resettingNodes.length })
+                    : t("qualityGuard.resetNodeDescription", { name: resettingNodes[0]?.name ?? "" })}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={resetNodeMutation.isPending}>{t("common.cancel")}</AlertDialogCancel>
+                <AlertDialogAction disabled={resetNodeMutation.isPending || resettingNodes.length === 0} onClick={(event) => { event.preventDefault(); if (resettingNodes.length > 0) resetNodeMutation.mutate(resettingNodes); }}>{resetNodeMutation.isPending ? <Spinner /> : null}{t("qualityGuard.reset")}</AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>

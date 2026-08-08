@@ -28,6 +28,7 @@ def config(**overrides):
         rotation_timeout_seconds=45, rotatable_node_ids=(),
         state_file=Path("/tmp/state.json"), lock_file=Path("/tmp/lock"),
         runtime_config_file=Path("/tmp/runtime-config.json"),
+        reset_command_file=Path("/tmp/reset.json"),
     )
     values.update(overrides)
     return quality_guard.Config(**values)
@@ -680,6 +681,47 @@ class GuardTests(unittest.TestCase):
             guard.run_passive_cycle()
             self.assertEqual(api.enabled_calls, [])
             self.assertEqual(guard.state["nodes"]["2"]["error_strikes"], 1)
+
+    def test_reset_command_clears_state_and_re_enables_guard_disabled_node(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = config(
+                state_file=Path(directory) / "state.json",
+                lock_file=Path(directory) / "lock",
+                reset_command_file=Path(directory) / "reset.json",
+                node_ids=("1",),
+            )
+            api = FakeApi(self.nodes(), [])
+            guard = quality_guard.Guard(cfg, api)
+            quarantined = guard._state_for("1")
+            quarantined.update({
+                "disabled_by_guard": True, "permanent_disable": True,
+                "error_strikes": 3, "quarantined_until": 9999999999.0,
+                "last_classification": "hard", "last_reason": "hard_tps",
+                "last_output_tps": 1500.0, "last_observed_at": 999.0,
+            })
+            guard._save()
+            command = Path(directory) / "reset.json"
+            command.write_text(json.dumps({"ids": ["1", " 2 ", "1"]}), encoding="utf-8")
+            guard.handle_reset_commands()
+            state = guard.state["nodes"]["1"]
+            self.assertEqual(state["error_strikes"], 0)
+            self.assertFalse(state["disabled_by_guard"])
+            self.assertFalse(state["permanent_disable"])
+            self.assertEqual(state["last_classification"], "")
+            self.assertEqual(api.enabled_calls, [("1", True)])
+            self.assertFalse(command.exists())
+            self.assertTrue(any(event["event"] == "node_reset" for event in guard.state["recent_events"]))
+
+    def test_reset_command_without_file_is_noop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = config(
+                state_file=Path(directory) / "state.json",
+                lock_file=Path(directory) / "lock",
+                reset_command_file=Path(directory) / "missing-reset.json",
+            )
+            guard = quality_guard.Guard(cfg, api := FakeApi(self.nodes(), []))
+            guard.handle_reset_commands()
+            self.assertEqual(api.enabled_calls, [])
 
     @staticmethod
     def audit(audit_id, node_id, output_tps, quality_probe=False):

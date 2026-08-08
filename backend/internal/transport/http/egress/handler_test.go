@@ -128,6 +128,54 @@ func TestUpdateQualityGuardConfigWritesPrivateAtomicFile(t *testing.T) {
 	}
 }
 
+func TestResetQualityGuardNodesWritesDedupedCommandFile(t *testing.T) {
+	directory := t.TempDir()
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = httptest.NewRequest("POST", "/egress-quality-guard/nodes/reset", bytes.NewBufferString(`{"ids":["8"," 8 ","9",""]}`))
+	context.Request.Header.Set("Content-Type", "application/json")
+	NewHandler(nil, directory+"/state.json").resetQualityGuardNodes(context)
+	if recorder.Code != 200 || !strings.Contains(recorder.Body.String(), `"reset":2`) {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	data, err := os.ReadFile(directory + "/reset.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(data), `"8"`) != 1 || strings.Count(string(data), `"9"`) != 1 {
+		t.Fatalf("reset command = %s", data)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(directory + "/reset.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("reset command mode = %o", info.Mode().Perm())
+		}
+	}
+}
+
+func TestResetQualityGuardNodesRejectsEmptyAndMissingState(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = httptest.NewRequest("POST", "/egress-quality-guard/nodes/reset", bytes.NewBufferString(`{"ids":["8"]}`))
+	context.Request.Header.Set("Content-Type", "application/json")
+	NewHandler(nil).resetQualityGuardNodes(context)
+	if recorder.Code != 503 || !strings.Contains(recorder.Body.String(), `"code":"qualityGuardUnavailable"`) {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+
+	recorder = httptest.NewRecorder()
+	context, _ = gin.CreateTestContext(recorder)
+	context.Request = httptest.NewRequest("POST", "/egress-quality-guard/nodes/reset", bytes.NewBufferString(`{"ids":[""," "]}`))
+	context.Request.Header.Set("Content-Type", "application/json")
+	NewHandler(nil, t.TempDir()+"/state.json").resetQualityGuardNodes(context)
+	if recorder.Code != 400 || !strings.Contains(recorder.Body.String(), `"code":"invalidQualityGuardReset"`) {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
 func TestUpdateQualityGuardConfigAllowsMinHealthyWhenNodeIDsEmpty(t *testing.T) {
 	directory := t.TempDir()
 	statePath := directory + "/state.json"

@@ -155,3 +155,7 @@ export function runQualityTest(nodeId: string, status: QualityGuardStatus): Prom
 export function updateQualityGuardPolicy(policy: QualityGuardPolicy): Promise<{ saved: boolean }> {
   return apiRequest("/api/admin/v1/egress-quality-guard/config", { method: "PUT", body: policy }, createObjectDecoder("quality guard config update", { saved: isBoolean }));
 }
+
+export function resetQualityGuardNodes(nodeIds: string[]): Promise<{ reset: number }> {
+  return apiRequest("/api/admin/v1/egress-quality-guard/nodes/reset", { method: "POST", body: { ids: nodeIds } }, createObjectDecoder("quality guard node reset", { reset: isNumber }));
+}

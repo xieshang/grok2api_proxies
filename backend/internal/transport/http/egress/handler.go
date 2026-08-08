@@ -25,6 +25,7 @@ type Handler struct {
 	service         *egressapp.Service
 	guardStatePath  string
 	guardConfigPath string
+	guardResetPath  string
 	guardProbe      egressapp.QualityProbeInput
 }
 
@@ -37,7 +38,11 @@ func NewHandler(service *egressapp.Service, guardStatePath ...string) *Handler {
 	if len(guardStatePath) > 1 {
 		configPath = strings.TrimSpace(guardStatePath[1])
 	}
-	return &Handler{service: service, guardStatePath: path, guardConfigPath: configPath}
+	resetPath := ""
+	if path != "" {
+		resetPath = filepath.Join(filepath.Dir(path), "reset.json")
+	}
+	return &Handler{service: service, guardStatePath: path, guardConfigPath: configPath, guardResetPath: resetPath}
 }
 
 // WithQualityGuardProbe pins the sidecar probe to server-owned credentials and
@@ -59,6 +64,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	router.POST("/egress-nodes/:id/quality-test", h.testQuality)
 	router.GET("/egress-quality-guard", h.qualityGuardStatus)
 	router.PUT("/egress-quality-guard/config", h.updateQualityGuardConfig)
+	router.POST("/egress-quality-guard/nodes/reset", h.resetQualityGuardNodes)
 	router.POST("/egress-quality-guard/nodes/:id/test", h.testQualityGuardNode)
 	router.POST("/egress-nodes/:id/accounts", h.assignAccounts)
 	router.DELETE("/egress-nodes/accounts", h.unassignAccounts)
@@ -297,6 +303,84 @@ func (h *Handler) updateQualityGuardConfig(c *gin.Context) {
 		return
 	}
 	response.Success(c, http.StatusOK, gin.H{"saved": true})
+}
+
+type qualityGuardResetRequest struct {
+	IDs []string `json:"ids"`
+}
+
+// resetQualityGuardNodes writes a one-shot command file that the quality guard
+// sidecar picks up on its next loop iteration. The sidecar owns node state, so
+// the backend never edits state.json directly; the reset clears strikes,
+// quarantine, and guard ownership, and re-enables nodes that the guard had
+// disabled.
+func (h *Handler) resetQualityGuardNodes(c *gin.Context) {
+	if h.guardResetPath == "" {
+		response.Error(c, http.StatusServiceUnavailable, "qualityGuardUnavailable", "质量守护状态暂不可用")
+		return
+	}
+	var request qualityGuardResetRequest
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&request) != nil {
+		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效")
+		return
+	}
+	seen := make(map[string]struct{}, len(request.IDs))
+	ids := make([]string, 0, len(request.IDs))
+	for _, value := range request.IDs {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		ids = append(ids, value)
+	}
+	if len(ids) == 0 {
+		response.Error(c, http.StatusBadRequest, "invalidQualityGuardReset", "请选择要重置的节点")
+		return
+	}
+	if err := writeQualityGuardResetCommand(h.guardResetPath, ids); err != nil {
+		response.Error(c, http.StatusServiceUnavailable, "qualityGuardResetWriteFailed", "重置指令保存失败")
+		return
+	}
+	response.Success(c, http.StatusOK, gin.H{"reset": len(ids)})
+}
+
+func writeQualityGuardResetCommand(path string, ids []string) error {
+	directory := filepath.Dir(path)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(gin.H{"ids": ids})
+	if err != nil {
+		return err
+	}
+	temporary, err := os.CreateTemp(directory, ".reset-")
+	if err != nil {
+		return err
+	}
+	temporaryPath := temporary.Name()
+	defer os.Remove(temporaryPath)
+	if err := temporary.Chmod(0o600); err != nil {
+		temporary.Close()
+		return err
+	}
+	if _, err := temporary.Write(append(data, '\n')); err != nil {
+		temporary.Close()
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	return os.Rename(temporaryPath, path)
 }
 
 func (r qualityGuardConfigRequest) validate(nodeCount int) error {
