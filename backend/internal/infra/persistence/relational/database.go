@@ -127,3 +127,9 @@ func (d *Database) Close() error {
 	}
 	return sqlDB.Close()
 }
+func (d *Database) DB() *gorm.DB {
+	if d == nil {
+		return nil
+	}
+	return d.db
+}

@@ -130,6 +130,7 @@ type SubscriptionSource struct {
 	Name                   string
 	Scope                  Scope
 	Enabled                bool
+	IsBuiltInPool          bool
 	EncryptedURL           string
 	RefreshIntervalSeconds int
 	DefaultAccountCapacity int
@@ -146,6 +147,7 @@ type PublicSubscriptionSource struct {
 	Name                   string
 	Scope                  Scope
 	Enabled                bool
+	IsBuiltInPool          bool
 	URLConfigured          bool
 	RefreshIntervalSeconds int
 	DefaultAccountCapacity int

@@ -474,6 +474,7 @@ type egressSubscriptionSourceModel struct {
 	Name                   string `gorm:"size:160;not null;uniqueIndex;check:chk_egress_subscription_sources_name,length(trim(name)) BETWEEN 1 AND 160"`
 	Scope                  string `gorm:"size:32;not null;check:chk_egress_subscription_sources_scope,scope IN ('grok_build','grok_web','grok_console','grok_web_asset','grok_console_asset')"`
 	Enabled                bool   `gorm:"not null;default:true"`
+	IsBuiltInPool bool   `gorm:"not null;default:false"`
 	EncryptedURL           string `gorm:"type:text;not null;default:'';check:chk_egress_subscription_sources_url,length(encrypted_url) <= 65536"`
 	RefreshIntervalSeconds int    `gorm:"not null;default:900;check:chk_egress_subscription_sources_refresh,refresh_interval_seconds BETWEEN 60 AND 86400"`
 	DefaultAccountCapacity int    `gorm:"not null;default:0;check:chk_egress_subscription_sources_capacity,default_account_capacity BETWEEN 0 AND 100000"`
@@ -550,3 +551,62 @@ type egressOperationsConfigModel struct {
 }
 
 func (egressOperationsConfigModel) TableName() string { return "egress_operations_config" }
+
+type proxyPoolSourceModel struct {
+	ID              uint64 `gorm:"primaryKey;autoIncrement"`
+	Name            string `gorm:"size:160;not null;uniqueIndex"`
+	EncryptedURL    string `gorm:"type:text;not null"`
+	Enabled         bool   `gorm:"not null;default:true"`
+	RefreshInterval int    `gorm:"not null;default:3600"`
+	LastSyncError   string `gorm:"size:512;not null;default:''"`
+	LastSyncedAt    *time.Time
+	CreatedAt       time.Time `gorm:"not null"`
+	UpdatedAt       time.Time `gorm:"not null"`
+}
+
+func (proxyPoolSourceModel) TableName() string { return "proxy_pool_sources" }
+
+type proxyPoolNodeModel struct {
+	ID                  uint64 `gorm:"primaryKey;autoIncrement"`
+	SourceID            uint64 `gorm:"not null;index"`
+	Name                string `gorm:"size:160;not null;default:''"`
+	EncryptedProxyURL   string `gorm:"type:text;not null"`
+	Port                int    `gorm:"not null;uniqueIndex;default:0"`
+	LatencyMS           int    `gorm:"not null;default:0"`
+	TestLatencyMS       int    `gorm:"not null;default:0"`
+	TestHistoryJSON     string `gorm:"size:128;not null;default:'[]'"`
+	ConsecutiveFailures int    `gorm:"not null;default:0"`
+	Healthy             bool   `gorm:"not null;default:false"`
+	Blacklisted         bool   `gorm:"not null;default:false;index"`
+	NodeKey             string `gorm:"size:64;not null;uniqueIndex"`
+	ExitIP              string `gorm:"size:64;not null;default:''"`
+	LastError           string `gorm:"size:512;not null;default:''"`
+	LastTestAt          *time.Time
+	CreatedAt           time.Time `gorm:"not null"`
+	UpdatedAt           time.Time `gorm:"not null"`
+}
+
+func (proxyPoolNodeModel) TableName() string { return "proxy_pool_nodes" }
+
+type proxyPoolBlacklistModel struct {
+	ID        uint64 `gorm:"primaryKey;autoIncrement"`
+	NodeKey   string `gorm:"size:64;not null;uniqueIndex"`
+	Reason    string `gorm:"size:512;not null;default:''"`
+	Until     *time.Time
+	CreatedAt time.Time `gorm:"not null"`
+}
+
+func (proxyPoolBlacklistModel) TableName() string { return "proxy_pool_blacklist" }
+
+type proxyPoolConfigModel struct {
+	ID                  uint64 `gorm:"primaryKey;check:chk_proxy_pool_config_id,id = 1"`
+	BasePort            int    `gorm:"not null;default:24000"`
+	MaxLatencyMS        int    `gorm:"not null;default:3000"`
+	Concurrency         int    `gorm:"not null;default:16"`
+	ExportHost          string `gorm:"size:255;not null;default:'127.0.0.1'"`
+	ExportScheme        string `gorm:"size:16;not null;default:'http'"`
+	BlacklistTTLSeconds int    `gorm:"not null;default:86400"`
+	UpdatedAt           time.Time `gorm:"not null"`
+}
+
+func (proxyPoolConfigModel) TableName() string { return "proxy_pool_config" }

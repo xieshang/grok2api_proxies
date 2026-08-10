@@ -14,6 +14,7 @@ import (
 	clientkeyapp "github.com/chenyme/grok2api/backend/internal/application/clientkey"
 	dashboardapp "github.com/chenyme/grok2api/backend/internal/application/dashboard"
 	egressapp "github.com/chenyme/grok2api/backend/internal/application/egress"
+	proxypool "github.com/chenyme/grok2api/backend/internal/application/proxypool"
 	"github.com/chenyme/grok2api/backend/internal/application/gateway"
 	mediaapp "github.com/chenyme/grok2api/backend/internal/application/media"
 	modelapp "github.com/chenyme/grok2api/backend/internal/application/model"
@@ -60,6 +61,7 @@ type Dependencies struct {
 	Media                  *mediaapp.Service
 	Settings               *settingsapp.Service
 	Egress                 *egressapp.Service
+	ProxyPool              *proxypool.Service
 	QualityGuardStatePath  string
 	QualityGuardConfigPath string
 	QualityGuardToken      string
@@ -155,6 +157,7 @@ func New(deps Dependencies) *gin.Engine {
 	settingshttp.NewHandler(deps.Settings).Register(adminProtected)
 	egressHandler := egresshttp.NewHandler(deps.Egress, deps.QualityGuardStatePath, deps.QualityGuardConfigPath).WithQualityGuardProbe(deps.QualityGuardProbe)
 	egressHandler.Register(adminProtected)
+	proxypool.RegisterHTTP(adminProtected, deps.ProxyPool)
 	systemhttp.NewHandler(func() string {
 		if deps.Settings != nil {
 			return deps.Settings.PublicAPIBaseURL()

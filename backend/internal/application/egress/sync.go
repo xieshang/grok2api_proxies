@@ -23,19 +23,37 @@ func (s *Service) syncSource(ctx context.Context, operations OperationsRepositor
 		// persisted status and API errors; they may contain subscription tokens.
 		_ = operations.UpdateEgressSourceSync(context.WithoutCancel(ctx), source.ID, now, nextSyncAt, 0, "订阅拉取或解析失败")
 	}
-	if strings.TrimSpace(source.EncryptedURL) == "" {
-		recordFailure()
-		return ImportResult{}, ErrSubscriptionSync
-	}
-	urlValue, err := s.cipher.Decrypt(source.EncryptedURL)
-	if err != nil {
-		recordFailure()
-		return ImportResult{}, ErrSubscriptionSync
-	}
-	content, err := fetchProxySubscription(ctx, urlValue)
-	if err != nil {
-		recordFailure()
-		return ImportResult{}, ErrSubscriptionSync
+	var (
+		content []byte
+		err     error
+	)
+	if source.IsBuiltInPool {
+		pool := s.ProxyPool()
+		if pool == nil {
+			recordFailure()
+			return ImportResult{}, ErrSubscriptionSync
+		}
+		body, genErr := pool.GenerateSubscription(ctx)
+		if genErr != nil {
+			recordFailure()
+			return ImportResult{}, ErrSubscriptionSync
+		}
+		content = []byte(body)
+	} else {
+		if strings.TrimSpace(source.EncryptedURL) == "" {
+			recordFailure()
+			return ImportResult{}, ErrSubscriptionSync
+		}
+		urlValue, decErr := s.cipher.Decrypt(source.EncryptedURL)
+		if decErr != nil {
+			recordFailure()
+			return ImportResult{}, ErrSubscriptionSync
+		}
+		content, err = fetchProxySubscription(ctx, urlValue)
+		if err != nil {
+			recordFailure()
+			return ImportResult{}, ErrSubscriptionSync
+		}
 	}
 	entries, skipped, err := parseProxySubscription(string(content))
 	if err != nil {

@@ -56,6 +56,7 @@ type SubscriptionSourceInput struct {
 	Name                   string
 	Scope                  domain.Scope
 	Enabled                bool
+	IsBuiltInPool          bool
 	URL                    *string
 	ClearURL               bool
 	RefreshIntervalSeconds *int
@@ -495,7 +496,7 @@ func (s *Service) applySourceInput(value domain.SubscriptionSource, input Subscr
 	if !validScope(input.Scope) {
 		return domain.SubscriptionSource{}, fmt.Errorf("%w: 订阅作用域无效", ErrInvalidInput)
 	}
-	value.Name, value.Scope, value.Enabled = name, input.Scope, input.Enabled
+	value.Name, value.Scope, value.Enabled, value.IsBuiltInPool = name, input.Scope, input.Enabled, input.IsBuiltInPool
 	if input.RefreshIntervalSeconds != nil {
 		if *input.RefreshIntervalSeconds < 60 || *input.RefreshIntervalSeconds > 86400 {
 			return domain.SubscriptionSource{}, fmt.Errorf("%w: 订阅刷新间隔必须在 60 到 86400 秒之间", ErrInvalidInput)
@@ -511,8 +512,15 @@ func (s *Service) applySourceInput(value domain.SubscriptionSource, input Subscr
 		}
 		value.DefaultAccountCapacity = *input.DefaultAccountCapacity
 	}
-	if input.ClearURL {
+	if input.ClearURL && !input.IsBuiltInPool {
 		value.EncryptedURL = ""
+	} else if input.IsBuiltInPool {
+		// Always pin built-in pool sources to the local marker URL.
+		encryptedURL, err := s.cipher.Encrypt("builtin://pool")
+		if err != nil {
+			return domain.SubscriptionSource{}, err
+		}
+		value.EncryptedURL = encryptedURL
 	} else if input.URL != nil {
 		urlValue, err := normalizeSubscriptionURL(*input.URL)
 		if err != nil {
@@ -524,8 +532,18 @@ func (s *Service) applySourceInput(value domain.SubscriptionSource, input Subscr
 		}
 		value.EncryptedURL = encryptedURL
 	}
-	if create && value.EncryptedURL == "" {
+	if create && value.EncryptedURL == "" && !value.IsBuiltInPool {
 		return domain.SubscriptionSource{}, fmt.Errorf("%w: 必须提供订阅地址", ErrInvalidInput)
+	}
+	if value.IsBuiltInPool {
+		// Built-in pool sources pull from the local proxy pool, not a remote URL.
+		if value.EncryptedURL == "" {
+			encryptedURL, err := s.cipher.Encrypt("builtin://pool")
+			if err != nil {
+				return domain.SubscriptionSource{}, err
+			}
+			value.EncryptedURL = encryptedURL
+		}
 	}
 	if create || input.URL != nil || input.ClearURL {
 		value.NextSyncAt = nil
@@ -536,7 +554,7 @@ func (s *Service) applySourceInput(value domain.SubscriptionSource, input Subscr
 
 func publicSource(value domain.SubscriptionSource) domain.PublicSubscriptionSource {
 	return domain.PublicSubscriptionSource{
-		ID: value.ID, Name: value.Name, Scope: value.Scope, Enabled: value.Enabled, URLConfigured: value.EncryptedURL != "",
+		ID: value.ID, Name: value.Name, Scope: value.Scope, Enabled: value.Enabled, IsBuiltInPool: value.IsBuiltInPool, URLConfigured: value.EncryptedURL != "",
 		RefreshIntervalSeconds: value.RefreshIntervalSeconds, DefaultAccountCapacity: value.DefaultAccountCapacity,
 		LastSyncedAt: value.LastSyncedAt, NextSyncAt: value.NextSyncAt, LastSyncImported: value.LastSyncImported, LastSyncError: value.LastSyncError,
 		CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt,

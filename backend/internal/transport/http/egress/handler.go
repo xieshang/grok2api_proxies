@@ -943,6 +943,7 @@ type sourceRequest struct {
 	Name                   string  `json:"name"`
 	Scope                  string  `json:"scope"`
 	Enabled                bool    `json:"enabled"`
+	IsBuiltInPool          bool    `json:"isBuiltInPool"`
 	URL                    *string `json:"url"`
 	ClearURL               bool    `json:"clearUrl"`
 	RefreshIntervalSeconds *int    `json:"refreshIntervalSeconds"`
@@ -954,6 +955,7 @@ type sourceResponse struct {
 	Name                   string     `json:"name"`
 	Scope                  string     `json:"scope"`
 	Enabled                bool       `json:"enabled"`
+	IsBuiltInPool          bool       `json:"isBuiltInPool"`
 	URLConfigured          bool       `json:"urlConfigured"`
 	RefreshIntervalSeconds int        `json:"refreshIntervalSeconds"`
 	DefaultAccountCapacity int        `json:"defaultAccountCapacity"`
@@ -1030,14 +1032,14 @@ func (value operationsConfigRequest) input() (egressapp.OperationsConfigInput, e
 
 func (value sourceRequest) input() egressapp.SubscriptionSourceInput {
 	return egressapp.SubscriptionSourceInput{
-		Name: value.Name, Scope: egressdomain.Scope(value.Scope), Enabled: value.Enabled, URL: value.URL, ClearURL: value.ClearURL,
+		Name: value.Name, Scope: egressdomain.Scope(value.Scope), Enabled: value.Enabled, IsBuiltInPool: value.IsBuiltInPool, URL: value.URL, ClearURL: value.ClearURL,
 		RefreshIntervalSeconds: value.RefreshIntervalSeconds, DefaultAccountCapacity: value.DefaultAccountCapacity,
 	}
 }
 
 func newSourceResponse(value egressdomain.PublicSubscriptionSource) sourceResponse {
 	return sourceResponse{
-		ID: value.ID, Name: value.Name, Scope: string(value.Scope), Enabled: value.Enabled, URLConfigured: value.URLConfigured,
+		ID: value.ID, Name: value.Name, Scope: string(value.Scope), Enabled: value.Enabled, IsBuiltInPool: value.IsBuiltInPool, URLConfigured: value.URLConfigured,
 		RefreshIntervalSeconds: value.RefreshIntervalSeconds, DefaultAccountCapacity: value.DefaultAccountCapacity,
 		LastSyncedAt: value.LastSyncedAt, NextSyncAt: value.NextSyncAt, LastSyncImported: value.LastSyncImported, LastSyncError: value.LastSyncError,
 	}

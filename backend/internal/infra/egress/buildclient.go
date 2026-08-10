@@ -13,26 +13,13 @@ import (
 	xproxy "golang.org/x/net/proxy"
 )
 
-// newBuildClient keeps Grok Build on the standard Go HTTP/TLS stack used by
-// the official CLI-facing transport. Browser TLS impersonation is reserved for
-// Grok Web, where the browser fingerprint and User-Agent belong together.
-func newBuildClient(proxyURL string, responseHeaderTimeout time.Duration) (*http.Client, error) {
-	return newBuildClientWithOptions(proxyURL, responseHeaderTimeout, false)
-}
-
-// newBuildEnvironmentClient preserves the process-wide Build direct
-// transport's HTTP_PROXY/HTTPS_PROXY behavior while giving the caller an
-// independent connection pool.
-func newBuildEnvironmentClient(responseHeaderTimeout time.Duration) (*http.Client, error) {
-	return newBuildClientWithOptions("", responseHeaderTimeout, true)
-}
-
-func newBuildClientWithOptions(proxyURL string, responseHeaderTimeout time.Duration, environmentProxy bool) (*http.Client, error) {
+// newBuildClientWithOptions supports disabling HTTP/2 for probe clients (mixed inbound may not handle h2c well).
+func newBuildClientWithOptions(proxyURL string, responseHeaderTimeout time.Duration, environmentProxy bool, forceHTTP2 bool) (*http.Client, error) {
 	direct := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
 		Proxy:                 nil,
 		DialContext:           direct.DialContext,
-		ForceAttemptHTTP2:     true,
+		ForceAttemptHTTP2:     forceHTTP2,
 		MaxIdleConns:          256,
 		MaxIdleConnsPerHost:   128,
 		MaxConnsPerHost:       256,
@@ -68,6 +55,14 @@ func newBuildClientWithOptions(proxyURL string, responseHeaderTimeout time.Durat
 			return http.ErrUseLastResponse
 		},
 	}, nil
+}
+
+func newBuildClient(proxyURL string, responseHeaderTimeout time.Duration) (*http.Client, error) {
+	return newBuildClientWithOptions(proxyURL, responseHeaderTimeout, false, true)
+}
+
+func newBuildEnvironmentClient(responseHeaderTimeout time.Duration) (*http.Client, error) {
+	return newBuildClientWithOptions("", responseHeaderTimeout, true, true)
 }
 
 func dialContext(dialer xproxy.Dialer) func(context.Context, string, string) (net.Conn, error) {

@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/netip"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +29,7 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
 	neterrorpkg "github.com/chenyme/grok2api/backend/internal/pkg/neterror"
 	"github.com/chenyme/grok2api/backend/internal/repository"
+	xproxy "golang.org/x/net/proxy"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -661,11 +664,7 @@ func (m *Manager) probeEgressEndpoint(ctx context.Context, target preparedEgress
 		attributes = append(attributes, "latency_ms", result.LatencyMS, "exit_ip", result.ExitIP)
 		m.log().InfoContext(ctx, "egress_probe_succeeded", attributes...)
 	}()
-	clientFactory := m.newBuildClient
-	if clientFactory == nil {
-		clientFactory = newBuildRequestClient
-	}
-	client, err := clientFactory(target.proxyURL, egressProbeTimeout)
+	client, err := probeBuildClient(target.proxyURL, egressProbeTimeout)
 	if err != nil {
 		result.Error = "创建代理连接失败"
 		return result, err
@@ -2307,3 +2306,43 @@ func BuildSSOCookie(token, cloudflareCookies string) string {
 	}
 	return cookies
 }
+
+func probeBuildClient(proxyURL string, timeout time.Duration) (*http.Client, error) {
+	transport := &http.Transport{
+		Proxy:                 nil,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     false,
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   128,
+		MaxConnsPerHost:       256,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		ExpectContinueTimeout: time.Second,
+	}
+	if strings.TrimSpace(proxyURL) != "" {
+		parsed, err := url.Parse(proxyURL)
+		if err != nil {
+			return nil, fmt.Errorf("解析代理: %w", err)
+		}
+		switch strings.ToLower(parsed.Scheme) {
+		case "http", "https":
+			transport.Proxy = http.ProxyURL(parsed)
+		case "socks4", "socks4a", "socks5", "socks5h":
+			dialer, err := xproxy.FromURL(parsed, &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second})
+			if err != nil {
+				return nil, fmt.Errorf("创建 SOCKS 代理: %w", err)
+			}
+			transport.DialContext = dialContext(dialer)
+		default:
+			return nil, fmt.Errorf("不支持协议 %q", parsed.Scheme)
+		}
+	}
+	return &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, nil
+}
+

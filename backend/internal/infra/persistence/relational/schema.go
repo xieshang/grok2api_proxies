@@ -49,6 +49,10 @@ var schemaModels = []any{
 	&mediaAssetModel{},
 	&mediaUploadTicketModel{},
 	&runtimeSettingsModel{},
+	&proxyPoolSourceModel{},
+	&proxyPoolNodeModel{},
+	&proxyPoolBlacklistModel{},
+	&proxyPoolConfigModel{},
 }
 
 var schemaIndexes = []string{

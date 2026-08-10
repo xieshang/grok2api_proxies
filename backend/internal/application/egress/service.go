@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
+	proxypool "github.com/chenyme/grok2api/backend/internal/application/proxypool"
 	domain "github.com/chenyme/grok2api/backend/internal/domain/egress"
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
 	"github.com/chenyme/grok2api/backend/internal/repository"
@@ -112,12 +114,25 @@ type Service struct {
 	assignmentMu      sync.Mutex
 	lastAssignmentRun time.Time
 	assignmentRunning bool
+	proxyPool         *proxypool.Service // new
 }
 
 func (s *Service) SetQualityProber(value QualityProber) {
 	s.mu.Lock()
 	s.qualityProber = value
 	s.mu.Unlock()
+}
+
+func (s *Service) SetProxyPool(value *proxypool.Service) {
+	s.mu.Lock()
+	s.proxyPool = value
+	s.mu.Unlock()
+}
+
+func (s *Service) ProxyPool() *proxypool.Service {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.proxyPool
 }
 
 func (s *Service) ProbeQuality(ctx context.Context, nodeID uint64, input QualityProbeInput) (QualityProbeResult, error) {
@@ -368,6 +383,41 @@ func (s *Service) validateFallbackNodeUpdateWithConfig(node domain.Node, config 
 	return nil
 }
 
+
+func (s *Service) blacklistIsolatedPoolNodes(ctx context.Context, ids []uint64) {
+	if s.proxyPool == nil || len(ids) == 0 {
+		return
+	}
+	const reason = "quality-guard isolation"
+	for _, id := range ids {
+		node, err := s.repository.GetEgressNode(ctx, id)
+		if err != nil {
+			continue
+		}
+		if strings.TrimSpace(node.EncryptedProxyURL) == "" {
+			continue
+		}
+		proxyURL, err := s.cipher.Decrypt(node.EncryptedProxyURL)
+		if err != nil || strings.TrimSpace(proxyURL) == "" {
+			continue
+		}
+		parsed, err := url.Parse(strings.TrimSpace(proxyURL))
+		if err != nil {
+			_ = s.proxyPool.BlacklistByNodeKey(ctx, node.SourceKey, reason)
+			continue
+		}
+		host := strings.ToLower(parsed.Hostname())
+		if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+			portVal, convErr := strconv.ParseUint(parsed.Port(), 10, 16)
+			if convErr == nil && portVal > 0 {
+				_ = s.proxyPool.BlacklistByPort(ctx, uint16(portVal), reason)
+				continue
+			}
+		}
+		_ = s.proxyPool.BlacklistByNodeKey(ctx, node.SourceKey, reason)
+	}
+}
+
 // UpdateManyEnabled changes only the scheduling state, leaving proxy secrets,
 // health, probes, and account bindings untouched.
 func (s *Service) UpdateManyEnabled(ctx context.Context, nodeIDs []uint64, enabled bool) (int, error) {
@@ -423,6 +473,9 @@ func (s *Service) UpdateManyEnabled(ctx context.Context, nodeIDs []uint64, enabl
 		if updated > 0 {
 			s.forgetClearances(ids)
 		}
+		if !enabled {
+			s.blacklistIsolatedPoolNodes(ctx, ids)
+		}
 		return updated, nil
 	}
 
@@ -444,6 +497,9 @@ func (s *Service) UpdateManyEnabled(ctx context.Context, nodeIDs []uint64, enabl
 		}
 		s.forgetClearance(id)
 		updated++
+	}
+	if !enabled && updated > 0 {
+		s.blacklistIsolatedPoolNodes(ctx, ids)
 	}
 	return updated, nil
 }
