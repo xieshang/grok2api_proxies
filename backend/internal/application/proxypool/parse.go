@@ -16,7 +16,6 @@ type parsedProxy struct {
 
 const (
 	probeTimeout       = sbox.DefaultProbeTimeout
-	maxPoolNodes       = 200
 	defaultConcurrency = 16
 )
 

@@ -555,6 +555,13 @@ func (a *Application) Run(ctx context.Context) error {
 			})
 			return nil
 		})
+		// Subscription pull/update: once per hour (also respects per-source RefreshInterval).
+		startBackground("proxy_pool_auto_refresh", func(taskCtx context.Context) error {
+			a.runPeriodicTask(taskCtx, time.Hour, "proxy_pool_auto_refresh", func(runCtx context.Context) error {
+				return a.proxyPool.RunScheduledRefresh(runCtx)
+			})
+			return nil
+		})
 	}
 
 	startBackground("release_check", func(taskCtx context.Context) error {

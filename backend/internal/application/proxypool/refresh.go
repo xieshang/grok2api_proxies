@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -169,11 +170,15 @@ func (s *Service) RefreshSource(ctx context.Context, sourceID uint64) (domain.Re
 		}
 		healthy = append(healthy, candidate{key: key, name: name, uri: uris[i], latency: pr.LatencyMS})
 	}
-	sort.SliceStable(healthy, func(i, j int) bool { return healthy[i].latency < healthy[j].latency })
+	// Prefer lower admission latency, then name for stable ordering.
+	sort.SliceStable(healthy, func(i, j int) bool {
+		if healthy[i].latency != healthy[j].latency {
+			return healthy[i].latency < healthy[j].latency
+		}
+		return healthy[i].name < healthy[j].name
+	})
 	res.Healthy = len(healthy)
-	if len(healthy) > maxPoolNodes {
-		healthy = healthy[:maxPoolNodes]
-	}
+	// No hard cap on promoted nodes; keep full healthy set.
 	res.Promoted = len(healthy)
 
 	var existing []relationalProxyPoolNode
@@ -314,3 +319,83 @@ func fetchPoolSubscription(ctx context.Context, rawURL string) (string, error) {
 	return string(data), nil
 }
 
+// RunScheduledRefresh pulls enabled subscriptions on a 1-hour cadence (or the
+// per-source RefreshInterval). Skips when another pool job is already running.
+func (s *Service) RunScheduledRefresh(ctx context.Context) error {
+	if current, ok := s.GetCurrentJob(); ok && current.Running {
+		slog.Info("proxy_pool_scheduled_refresh_skipped", "reason", "job_running", "job_type", current.Type, "job_id", current.ID)
+		return nil
+	}
+	sources, err := s.ListSources(ctx)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	due := make([]domain.PoolSource, 0, len(sources))
+	for _, source := range sources {
+		if !source.Enabled {
+			continue
+		}
+		intervalSec := source.RefreshInterval
+		if intervalSec < 60 {
+			intervalSec = 3600 // default 1 hour
+		}
+		if source.LastSyncedAt != nil {
+			elapsed := now.Sub(source.LastSyncedAt.UTC())
+			if elapsed < time.Duration(intervalSec)*time.Second {
+				continue
+			}
+		}
+		due = append(due, source)
+	}
+	if len(due) == 0 {
+		slog.Info("proxy_pool_scheduled_refresh_skipped", "reason", "no_due_sources")
+		return nil
+	}
+
+	cfg := s.Config()
+	concurrency := cfg.Concurrency
+	if concurrency < 1 {
+		concurrency = defaultConcurrency
+	}
+	id, err := s.startJob(domain.JobRefresh, len(due), concurrency)
+	if err != nil {
+		slog.Info("proxy_pool_scheduled_refresh_skipped", "reason", err.Error())
+		return nil
+	}
+
+	var total domain.RefreshResult
+	done := 0
+	for _, source := range due {
+		result, refreshErr := s.RefreshSource(ctx, source.ID)
+		if refreshErr != nil {
+			_ = s.db.WithContext(ctx).Model(&relationalProxyPoolSource{}).Where("id = ?", source.ID).Updates(map[string]any{
+				"last_sync_error": refreshErr.Error(),
+				"updated_at":      nowUTC(),
+			}).Error
+			slog.Warn("proxy_pool_scheduled_refresh_source_failed", "source_id", source.ID, "error", refreshErr)
+		} else {
+			total.Parsed += result.Parsed
+			total.Tested += result.Tested
+			total.Healthy += result.Healthy
+			total.Promoted += result.Promoted
+			total.Skipped += result.Skipped
+			total.Blacklisted += result.Blacklisted
+		}
+		done++
+		s.updateJobProgress(id, done, total.Healthy, total.Blacklisted)
+	}
+	if err := s.RestartListeners(ctx); err != nil {
+		slog.Warn("proxy_pool_scheduled_refresh_restart_failed", "error", err)
+	}
+	s.finishJob(id, nil)
+	slog.Info("proxy_pool_scheduled_refresh",
+		"sources", len(due),
+		"parsed", total.Parsed,
+		"tested", total.Tested,
+		"healthy", total.Healthy,
+		"promoted", total.Promoted,
+		"job_id", id,
+	)
+	return nil
+}
