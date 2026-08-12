@@ -104,6 +104,8 @@ export function ProxyPoolPage() {
   const [blacklistReason, setBlacklistReason] = useState("manual");
   const [blacklistPage, setBlacklistPage] = useState(1);
   const [blacklistPageSize, setBlacklistPageSize] = useState(20);
+  const [nodesPage, setNodesPage] = useState(1);
+  const [nodesPageSize, setNodesPageSize] = useState(20);
   const toastedJobRef = useRef<string>("");
 
   const jobsQuery = useQuery({
@@ -121,8 +123,8 @@ export function ProxyPoolPage() {
 
   const sourcesQuery = useQuery({ queryKey: ["proxy-pool-sources"], queryFn: listSources, refetchInterval: 15_000 });
   const nodesQuery = useQuery({
-    queryKey: ["proxy-pool-nodes"],
-    queryFn: listNodes,
+    queryKey: ["proxy-pool-nodes", nodesPage, nodesPageSize],
+    queryFn: () => listNodes({ page: nodesPage, pageSize: nodesPageSize }),
     refetchInterval: jobRunning ? 3_000 : 10_000,
   });
   const blacklistQuery = useQuery({
@@ -210,33 +212,39 @@ export function ProxyPoolPage() {
 
   const patchNodeFromTest = useCallback(
     (result: NodeTestResultDTO | { id: string; healthy: false; error: string; testLatencyMs?: number; lastTestAt?: string }) => {
-      queryClient.setQueryData<{ items: ProxyPoolNodeDTO[] }>(["proxy-pool-nodes"], (current) => {
-        if ("removed" in result && result.removed) {
-          if (!current) return current;
-          return { ...current, items: current.items.filter((node) => node.id !== result.id) };
-        }
-        if (!current) {
-          return current;
-        }
-        return {
-          ...current,
-          items: current.items.map((node) => {
-            if (String(node.id) !== String(result.id)) {
-              return node;
-            }
+      queryClient.setQueryData<{ items: ProxyPoolNodeDTO[]; page: number; pageSize: number; total: number }>(
+        ["proxy-pool-nodes", nodesPage, nodesPageSize],
+        (current) => {
+          if (!current) {
+            return current;
+          }
+          if ("removed" in result && result.removed) {
             return {
-              ...node,
-              testLatencyMs: "testLatencyMs" in result && typeof result.testLatencyMs === "number" ? result.testLatencyMs : node.testLatencyMs,
-              testHistory: "testHistory" in result && Array.isArray(result.testHistory) ? result.testHistory : node.testHistory,
-              exitIp: "exitIp" in result && typeof result.exitIp === "string" && result.exitIp ? result.exitIp : node.exitIp,
-              lastError: result.healthy ? "" : result.error || node.lastError,
-              lastTestAt: "lastTestAt" in result && result.lastTestAt ? result.lastTestAt : new Date().toISOString(),
+              ...current,
+              items: current.items.filter((node) => node.id !== result.id),
+              total: Math.max(0, (current.total ?? current.items.length) - 1),
             };
-          }),
-        };
-      });
+          }
+          return {
+            ...current,
+            items: current.items.map((node) => {
+              if (String(node.id) !== String(result.id)) {
+                return node;
+              }
+              return {
+                ...node,
+                testLatencyMs: "testLatencyMs" in result && typeof result.testLatencyMs === "number" ? result.testLatencyMs : node.testLatencyMs,
+                testHistory: "testHistory" in result && Array.isArray(result.testHistory) ? result.testHistory : node.testHistory,
+                exitIp: "exitIp" in result && typeof result.exitIp === "string" && result.exitIp ? result.exitIp : node.exitIp,
+                lastError: result.healthy ? "" : result.error || node.lastError,
+                lastTestAt: "lastTestAt" in result && result.lastTestAt ? result.lastTestAt : new Date().toISOString(),
+              };
+            }),
+          };
+        },
+      );
     },
-    [queryClient],
+    [queryClient, nodesPage, nodesPageSize],
   );
 
   function resetSourceForm() {
@@ -361,6 +369,9 @@ export function ProxyPoolPage() {
 
   const sources = sourcesQuery.data?.items ?? [];
   const nodes = nodesQuery.data?.items ?? [];
+  const nodesTotal = nodesQuery.data?.total ?? 0;
+  const nodesResultPage = nodesQuery.data?.page ?? nodesPage;
+  const nodesResultPageSize = nodesQuery.data?.pageSize ?? nodesPageSize;
   const blacklist = blacklistQuery.data?.items ?? [];
   const blacklistTotal = blacklistQuery.data?.total ?? 0;
   const blacklistResultPage = blacklistQuery.data?.page ?? blacklistPage;
@@ -644,6 +655,18 @@ export function ProxyPoolPage() {
             )}
           </TableBody>
         </Table>
+        {nodesTotal > 0 ? (
+          <Pagination
+            page={nodesResultPage}
+            pageSize={nodesResultPageSize}
+            total={nodesTotal}
+            onPageChange={setNodesPage}
+            onPageSizeChange={(value) => {
+              setNodesPageSize(value);
+              setNodesPage(1);
+            }}
+          />
+        ) : null}
       </section>
 
       <section className="space-y-3 rounded-xl border bg-card p-4">

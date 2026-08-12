@@ -123,8 +123,28 @@ export function deleteSource(id: string): Promise<void> {
   return apiRequest(`/api/admin/v1/proxy-pool/sources/${id}`, { method: "DELETE" }, () => undefined);
 }
 
-export function listNodes(): Promise<{ items: ProxyPoolNodeDTO[] }> {
-  return apiRequest("/api/admin/v1/proxy-pool/nodes", {}, (data) => data as { items: ProxyPoolNodeDTO[] });
+export type ProxyPoolNodeListDTO = {
+  items: ProxyPoolNodeDTO[];
+  page: number;
+  pageSize: number;
+  total: number;
+};
+
+export function listNodes(input: { page?: number; pageSize?: number } = {}): Promise<ProxyPoolNodeListDTO> {
+  const query = new URLSearchParams({
+    page: String(input.page ?? 1),
+    pageSize: String(input.pageSize ?? 20),
+  });
+  return apiRequest(`/api/admin/v1/proxy-pool/nodes?${query}`, {}, (data) => {
+    const raw = data as Partial<ProxyPoolNodeListDTO> & { items?: ProxyPoolNodeDTO[] };
+    const items = Array.isArray(raw.items) ? raw.items : [];
+    return {
+      items,
+      page: raw.page ?? input.page ?? 1,
+      pageSize: raw.pageSize ?? input.pageSize ?? 20,
+      total: raw.total ?? items.length,
+    };
+  });
 }
 
 export function refreshAll(): Promise<JobStartDTO> {

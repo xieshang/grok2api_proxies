@@ -40,12 +40,14 @@ func NewService(db *gorm.DB, cipher SecretStore) *Service {
 		runtime: sbox.NewRuntime(false),
 		jobs:    make(map[string]domain.JobStatus),
 		config: domain.PoolConfig{
-			BasePort:     24000,
-			MaxLatencyMS: 3000,
-			Concurrency:  16,
-			ExportHost:   "127.0.0.1",
-			ExportScheme: "http",
-			BlacklistTTL: 24 * time.Hour,
+			BasePort:        24000,
+			MaxLatencyMS:    3000,
+			Concurrency:     16,
+			ExportHost:      "127.0.0.1",
+			ExportScheme:    "http",
+			BlacklistTTL:    24 * time.Hour,
+			TestInterval:    5 * time.Minute,
+			RefreshInterval: time.Hour,
 		},
 	}
 }
@@ -86,12 +88,14 @@ func (s *Service) LoadConfig(ctx context.Context) error {
 		return err
 	}
 	cfg := domain.PoolConfig{
-		BasePort:     uint16(row.BasePort),
-		MaxLatencyMS: row.MaxLatencyMS,
-		Concurrency:  row.Concurrency,
-		ExportHost:   row.ExportHost,
-		ExportScheme: row.ExportScheme,
-		BlacklistTTL: time.Duration(row.BlacklistTTLSeconds) * time.Second,
+		BasePort:        uint16(row.BasePort),
+		MaxLatencyMS:    row.MaxLatencyMS,
+		Concurrency:     row.Concurrency,
+		ExportHost:      row.ExportHost,
+		ExportScheme:    row.ExportScheme,
+		BlacklistTTL:    time.Duration(row.BlacklistTTLSeconds) * time.Second,
+		TestInterval:    time.Duration(row.TestIntervalSeconds) * time.Second,
+		RefreshInterval: time.Duration(row.RefreshIntervalSeconds) * time.Second,
 	}
 	s.mu.Lock()
 	s.config = normalizePoolConfig(cfg)
@@ -102,14 +106,16 @@ func (s *Service) LoadConfig(ctx context.Context) error {
 func (s *Service) UpdatePoolConfig(ctx context.Context, cfg domain.PoolConfig) error {
 	cfg = normalizePoolConfig(cfg)
 	row := relationalProxyPoolConfig{
-		ID:                  1,
-		BasePort:            int(cfg.BasePort),
-		MaxLatencyMS:        cfg.MaxLatencyMS,
-		Concurrency:         cfg.Concurrency,
-		ExportHost:          cfg.ExportHost,
-		ExportScheme:        cfg.ExportScheme,
-		BlacklistTTLSeconds: int(cfg.BlacklistTTL.Seconds()),
-		UpdatedAt:           time.Now().UTC(),
+		ID:                     1,
+		BasePort:               int(cfg.BasePort),
+		MaxLatencyMS:           cfg.MaxLatencyMS,
+		Concurrency:            cfg.Concurrency,
+		ExportHost:             cfg.ExportHost,
+		ExportScheme:           cfg.ExportScheme,
+		BlacklistTTLSeconds:    int(cfg.BlacklistTTL.Seconds()),
+		TestIntervalSeconds:    int(cfg.TestInterval.Seconds()),
+		RefreshIntervalSeconds: int(cfg.RefreshInterval.Seconds()),
+		UpdatedAt:              time.Now().UTC(),
 	}
 	if err := s.db.WithContext(ctx).Save(&row).Error; err != nil {
 		return err
@@ -138,6 +144,12 @@ func normalizePoolConfig(cfg domain.PoolConfig) domain.PoolConfig {
 	}
 	if cfg.BlacklistTTL <= 0 {
 		cfg.BlacklistTTL = 24 * time.Hour
+	}
+	if cfg.TestInterval < time.Minute {
+		cfg.TestInterval = 5 * time.Minute
+	}
+	if cfg.RefreshInterval < time.Minute {
+		cfg.RefreshInterval = time.Hour
 	}
 	return cfg
 }
@@ -409,15 +421,26 @@ func (s *Service) ClearBlacklist(ctx context.Context) (int64, error) {
 }
 
 func (s *Service) ListNodes(ctx context.Context) ([]domain.PoolNode, error) {
+	nodes, _, err := s.ListNodesPage(ctx, 1, repository.MaxPageSize)
+	return nodes, err
+}
+
+// ListNodesPage returns a page of pool nodes ordered by port.
+func (s *Service) ListNodesPage(ctx context.Context, page, pageSize int) ([]domain.PoolNode, int64, error) {
+	page, pageSize = repository.NormalizePage(page, pageSize, repository.DefaultPageSize)
+	var total int64
+	if err := s.db.WithContext(ctx).Model(&relationalProxyPoolNode{}).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
 	var rows []relationalProxyPoolNode
-	if err := s.db.WithContext(ctx).Order("port ASC, id ASC").Find(&rows).Error; err != nil {
-		return nil, err
+	if err := s.db.WithContext(ctx).Order("port ASC, id ASC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error; err != nil {
+		return nil, 0, err
 	}
 	out := make([]domain.PoolNode, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, toPoolNode(row))
 	}
-	return out, nil
+	return out, total, nil
 }
 
 

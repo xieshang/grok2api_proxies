@@ -118,7 +118,10 @@ func RegisterHTTP(router *gin.RouterGroup, service *Service) {
 	})
 
 	router.GET("/proxy-pool/nodes", func(c *gin.Context) {
-		values, err := service.ListNodes(c.Request.Context())
+		page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+		pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
+		page, pageSize = repository.NormalizePage(page, pageSize, repository.DefaultPageSize)
+		values, total, err := service.ListNodesPage(c.Request.Context(), page, pageSize)
 		if err != nil {
 			response.Error(c, http.StatusInternalServerError, "proxy_pool_list_failed", "list nodes failed")
 			return
@@ -144,7 +147,12 @@ func RegisterHTTP(router *gin.RouterGroup, service *Service) {
 				"updatedAt":           node.UpdatedAt,
 			})
 		}
-		response.Success(c, http.StatusOK, gin.H{"items": items})
+		response.Success(c, http.StatusOK, gin.H{
+			"items":    items,
+			"page":     page,
+			"pageSize": pageSize,
+			"total":    total,
+		})
 	})
 
 	router.POST("/proxy-pool/refresh", func(c *gin.Context) {
@@ -304,23 +312,27 @@ func RegisterHTTP(router *gin.RouterGroup, service *Service) {
 	router.GET("/proxy-pool/config", func(c *gin.Context) {
 		cfg := service.Config()
 		response.Success(c, http.StatusOK, gin.H{
-			"basePort":      cfg.BasePort,
-			"maxLatencyMs":  cfg.MaxLatencyMS,
-			"concurrency":   cfg.Concurrency,
-			"exportHost":    cfg.ExportHost,
-			"exportScheme":  cfg.ExportScheme,
-			"blacklistTtlSeconds": int(cfg.BlacklistTTL.Seconds()),
+			"basePort":              cfg.BasePort,
+			"maxLatencyMs":          cfg.MaxLatencyMS,
+			"concurrency":           cfg.Concurrency,
+			"exportHost":            cfg.ExportHost,
+			"exportScheme":          cfg.ExportScheme,
+			"blacklistTtlSeconds":   int(cfg.BlacklistTTL.Seconds()),
+			"testIntervalSeconds":   int(cfg.TestInterval.Seconds()),
+			"refreshIntervalSeconds": int(cfg.RefreshInterval.Seconds()),
 		})
 	})
 
 	router.PUT("/proxy-pool/config", func(c *gin.Context) {
 		var req struct {
-			BasePort            uint16 `json:"basePort"`
-			MaxLatencyMS        int    `json:"maxLatencyMs"`
-			Concurrency         int    `json:"concurrency"`
-			ExportHost          string `json:"exportHost"`
-			ExportScheme        string `json:"exportScheme"`
-			BlacklistTTLSeconds int    `json:"blacklistTtlSeconds"`
+			BasePort               uint16 `json:"basePort"`
+			MaxLatencyMS           int    `json:"maxLatencyMs"`
+			Concurrency            int    `json:"concurrency"`
+			ExportHost             string `json:"exportHost"`
+			ExportScheme           string `json:"exportScheme"`
+			BlacklistTTLSeconds    int    `json:"blacklistTtlSeconds"`
+			TestIntervalSeconds    int    `json:"testIntervalSeconds"`
+			RefreshIntervalSeconds int    `json:"refreshIntervalSeconds"`
 			// legacy alias
 			BlacklistTTL int `json:"blacklistTtl"`
 		}
@@ -333,24 +345,28 @@ func RegisterHTTP(router *gin.RouterGroup, service *Service) {
 			ttlSec = req.BlacklistTTL
 		}
 		cfg := domain.PoolConfig{
-			BasePort:     req.BasePort,
-			MaxLatencyMS: req.MaxLatencyMS,
-			Concurrency:  req.Concurrency,
-			ExportHost:   req.ExportHost,
-			ExportScheme: req.ExportScheme,
-			BlacklistTTL: time.Duration(ttlSec) * time.Second,
+			BasePort:        req.BasePort,
+			MaxLatencyMS:    req.MaxLatencyMS,
+			Concurrency:     req.Concurrency,
+			ExportHost:      req.ExportHost,
+			ExportScheme:    req.ExportScheme,
+			BlacklistTTL:    time.Duration(ttlSec) * time.Second,
+			TestInterval:    time.Duration(req.TestIntervalSeconds) * time.Second,
+			RefreshInterval: time.Duration(req.RefreshIntervalSeconds) * time.Second,
 		}
 		if err := service.UpdatePoolConfig(c.Request.Context(), cfg); err != nil {
 			response.Error(c, http.StatusBadRequest, "proxy_pool_config_failed", err.Error())
 			return
 		}
 		response.Success(c, http.StatusOK, gin.H{
-			"basePort":      cfg.BasePort,
-			"maxLatencyMs":  cfg.MaxLatencyMS,
-			"concurrency":   cfg.Concurrency,
-			"exportHost":    cfg.ExportHost,
-			"exportScheme":  cfg.ExportScheme,
-			"blacklistTtlSeconds": int(cfg.BlacklistTTL.Seconds()),
+			"basePort":               cfg.BasePort,
+			"maxLatencyMs":           cfg.MaxLatencyMS,
+			"concurrency":            cfg.Concurrency,
+			"exportHost":             cfg.ExportHost,
+			"exportScheme":           cfg.ExportScheme,
+			"blacklistTtlSeconds":    int(cfg.BlacklistTTL.Seconds()),
+			"testIntervalSeconds":    int(cfg.TestInterval.Seconds()),
+			"refreshIntervalSeconds": int(cfg.RefreshInterval.Seconds()),
 		})
 	})
 
