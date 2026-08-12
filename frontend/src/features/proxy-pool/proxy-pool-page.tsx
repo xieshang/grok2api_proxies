@@ -99,6 +99,8 @@ export function ProxyPoolPage() {
     exportHost: "127.0.0.1",
     exportScheme: "http",
     blacklistTtlSeconds: 86400,
+    testIntervalSeconds: 300,
+    refreshIntervalSeconds: 3600,
   });
   const [blacklistKey, setBlacklistKey] = useState("");
   const [blacklistReason, setBlacklistReason] = useState("manual");
@@ -132,10 +134,11 @@ export function ProxyPoolPage() {
     queryFn: () => listBlacklist({ page: blacklistPage, pageSize: blacklistPageSize }),
     refetchInterval: 15_000,
   });
+  const configQuery = useQuery({ queryKey: ["proxy-pool-config"], queryFn: getConfig });
   const validNodesQuery = useQuery({
     queryKey: ["proxy-pool-valid-nodes"],
-    queryFn: () => apiRequest("/api/admin/v1/proxy-pool/nodes", {}, (data) => data as { items: ProxyPoolNodeDTO[] }),
-    refetchInterval: 60000,
+    queryFn: () => listNodes({ page: 1, pageSize: 2000 }),
+    refetchInterval: 60_000,
   });
 
   useEffect(() => {
@@ -150,12 +153,15 @@ export function ProxyPoolPage() {
       exportHost: data.exportHost ?? "127.0.0.1",
       exportScheme: data.exportScheme ?? "http",
       blacklistTtlSeconds: data.blacklistTtlSeconds ?? 86400,
+      testIntervalSeconds: data.testIntervalSeconds ?? 300,
+      refreshIntervalSeconds: data.refreshIntervalSeconds ?? 3600,
     });
   }, [configQuery.data]);
 
   function invalidate() {
     void queryClient.invalidateQueries({ queryKey: ["proxy-pool-sources"] });
     void queryClient.invalidateQueries({ queryKey: ["proxy-pool-nodes"] });
+    void queryClient.invalidateQueries({ queryKey: ["proxy-pool-valid-nodes"] });
     void queryClient.invalidateQueries({ queryKey: ["proxy-pool-blacklist"] });
     void queryClient.invalidateQueries({ queryKey: ["proxy-pool-config"] });
     void queryClient.invalidateQueries({ queryKey: ["proxy-pool-jobs"] });
@@ -478,9 +484,18 @@ export function ProxyPoolPage() {
           <div>
             {t("proxyPool.blacklistTtl")}: {configQuery.data?.blacklistTtlSeconds ?? "-"} s
           </div>
-           <div>
-             {t("proxyPool.validNodes")}: {validNodesQuery.data?.items?.length ?? "—"}
-           </div>
+          <div>
+            {t("proxyPool.testInterval")}: {configQuery.data?.testIntervalSeconds ?? "-"} s
+          </div>
+          <div>
+            {t("proxyPool.poolRefreshInterval")}: {configQuery.data?.refreshIntervalSeconds ?? "-"} s
+          </div>
+          <div>
+            {t("proxyPool.validNodes")}:{" "}
+            {validNodesQuery.data
+              ? validNodesQuery.data.items.filter((n) => n.healthy && !n.blacklisted && n.port > 0).length
+              : "—"}
+          </div>
         </div>
       </section>
 
@@ -811,6 +826,28 @@ export function ProxyPoolPage() {
                 value={configForm.blacklistTtlSeconds}
                 onChange={(e) => setConfigForm({ ...configForm, blacklistTtlSeconds: Number(e.target.value) || 86400 })}
               />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t("proxyPool.testInterval")}</Label>
+              <Input
+                type="number"
+                min={60}
+                max={86400}
+                value={configForm.testIntervalSeconds}
+                onChange={(e) => setConfigForm({ ...configForm, testIntervalSeconds: Number(e.target.value) || 300 })}
+              />
+              <p className="text-xs text-muted-foreground">{t("proxyPool.testIntervalHelp")}</p>
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t("proxyPool.poolRefreshInterval")}</Label>
+              <Input
+                type="number"
+                min={60}
+                max={86400}
+                value={configForm.refreshIntervalSeconds}
+                onChange={(e) => setConfigForm({ ...configForm, refreshIntervalSeconds: Number(e.target.value) || 3600 })}
+              />
+              <p className="text-xs text-muted-foreground">{t("proxyPool.poolRefreshIntervalHelp")}</p>
             </div>
           </div>
           <DialogFooter>
