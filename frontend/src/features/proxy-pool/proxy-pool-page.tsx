@@ -132,7 +132,11 @@ export function ProxyPoolPage() {
     queryFn: () => listBlacklist({ page: blacklistPage, pageSize: blacklistPageSize }),
     refetchInterval: 15_000,
   });
-  const configQuery = useQuery({ queryKey: ["proxy-pool-config"], queryFn: getConfig });
+  const validNodesQuery = useQuery({
+    queryKey: ["proxy-pool-valid-nodes"],
+    queryFn: () => apiRequest("/api/admin/v1/proxy-pool/nodes", {}, (data) => data as { items: ProxyPoolNodeDTO[] }),
+    refetchInterval: 60000,
+  });
 
   useEffect(() => {
     const data = configQuery.data;
@@ -474,9 +478,9 @@ export function ProxyPoolPage() {
           <div>
             {t("proxyPool.blacklistTtl")}: {configQuery.data?.blacklistTtlSeconds ?? "-"} s
           </div>
-          <div>
-            {t("proxyPool.validNodes")}: {nodes.filter((n) => n.healthy && !n.blacklisted && n.port > 0).length}
-          </div>
+           <div>
+             {t("proxyPool.validNodes")}: {validNodesQuery.data?.items?.length ?? "—"}
+           </div>
         </div>
       </section>
 
