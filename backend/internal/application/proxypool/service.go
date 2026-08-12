@@ -162,9 +162,13 @@ func (s *Service) GenerateSubscription(ctx context.Context) (string, error) {
 	cfg := s.Config()
 	var b strings.Builder
 	b.WriteString("# grok2api built-in proxy pool\n")
+	// Only export up to 100 nodes for stability
 	for _, node := range nodes {
 		if node.Blacklisted || !node.Healthy || node.Port == 0 {
 			continue
+		}
+		if b.Len() > 100*200 { // rough 100 nodes * 200 chars
+			break
 		}
 		line := fmt.Sprintf("%s://%s:%d", cfg.ExportScheme, cfg.ExportHost, node.Port)
 		s.mu.RLock()
