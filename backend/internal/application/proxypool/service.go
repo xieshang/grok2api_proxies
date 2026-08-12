@@ -80,21 +80,21 @@ func (s *Service) LoadConfig(ctx context.Context) error {
 	var row relationalProxyPoolConfig
 	err := s.db.WithContext(ctx).First(&row, 1).Error
 	if err == gorm.ErrRecordNotFound {
-		return s.persistConfig(s.config)
+		return s.UpdatePoolConfig(ctx, s.Config())
 	}
 	if err != nil {
 		return err
 	}
 	cfg := domain.PoolConfig{
-		BasePort:      uint16(row.BasePort),
-		MaxLatencyMS:  row.MaxLatencyMS,
-		Concurrency:   row.Concurrency,
-		ExportHost:    row.ExportHost,
-		ExportScheme:  row.ExportScheme,
-		BlacklistTTL:  time.Duration(row.BlacklistTTLSeconds) * time.Second,
+		BasePort:     uint16(row.BasePort),
+		MaxLatencyMS: row.MaxLatencyMS,
+		Concurrency:  row.Concurrency,
+		ExportHost:   row.ExportHost,
+		ExportScheme: row.ExportScheme,
+		BlacklistTTL: time.Duration(row.BlacklistTTLSeconds) * time.Second,
 	}
 	s.mu.Lock()
-	s.config = cfg
+	s.config = normalizePoolConfig(cfg)
 	s.mu.Unlock()
 	return nil
 }
@@ -111,7 +111,13 @@ func (s *Service) UpdatePoolConfig(ctx context.Context, cfg domain.PoolConfig) e
 		BlacklistTTLSeconds: int(cfg.BlacklistTTL.Seconds()),
 		UpdatedAt:           time.Now().UTC(),
 	}
-	return s.db.WithContext(ctx).Save(&row).Error
+	if err := s.db.WithContext(ctx).Save(&row).Error; err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.config = cfg
+	s.mu.Unlock()
+	return nil
 }
 
 func normalizePoolConfig(cfg domain.PoolConfig) domain.PoolConfig {

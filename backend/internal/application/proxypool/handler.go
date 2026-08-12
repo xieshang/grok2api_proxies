@@ -309,22 +309,28 @@ func RegisterHTTP(router *gin.RouterGroup, service *Service) {
 			"concurrency":   cfg.Concurrency,
 			"exportHost":    cfg.ExportHost,
 			"exportScheme":  cfg.ExportScheme,
-			"blacklistTtl":  int(cfg.BlacklistTTL.Seconds()),
+			"blacklistTtlSeconds": int(cfg.BlacklistTTL.Seconds()),
 		})
 	})
 
 	router.PUT("/proxy-pool/config", func(c *gin.Context) {
 		var req struct {
-			BasePort      uint16 `json:"basePort"`
-			MaxLatencyMS  int    `json:"maxLatencyMs"`
-			Concurrency   int    `json:"concurrency"`
-			ExportHost    string `json:"exportHost"`
-			ExportScheme  string `json:"exportScheme"`
-			BlacklistTTL  int    `json:"blacklistTtl"`
+			BasePort            uint16 `json:"basePort"`
+			MaxLatencyMS        int    `json:"maxLatencyMs"`
+			Concurrency         int    `json:"concurrency"`
+			ExportHost          string `json:"exportHost"`
+			ExportScheme        string `json:"exportScheme"`
+			BlacklistTTLSeconds int    `json:"blacklistTtlSeconds"`
+			// legacy alias
+			BlacklistTTL int `json:"blacklistTtl"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			response.Error(c, http.StatusBadRequest, "invalid_body", "invalid body")
 			return
+		}
+		ttlSec := req.BlacklistTTLSeconds
+		if ttlSec <= 0 {
+			ttlSec = req.BlacklistTTL
 		}
 		cfg := domain.PoolConfig{
 			BasePort:     req.BasePort,
@@ -332,7 +338,7 @@ func RegisterHTTP(router *gin.RouterGroup, service *Service) {
 			Concurrency:  req.Concurrency,
 			ExportHost:   req.ExportHost,
 			ExportScheme: req.ExportScheme,
-			BlacklistTTL: time.Duration(req.BlacklistTTL) * time.Second,
+			BlacklistTTL: time.Duration(ttlSec) * time.Second,
 		}
 		if err := service.UpdatePoolConfig(c.Request.Context(), cfg); err != nil {
 			response.Error(c, http.StatusBadRequest, "proxy_pool_config_failed", err.Error())
@@ -344,7 +350,7 @@ func RegisterHTTP(router *gin.RouterGroup, service *Service) {
 			"concurrency":   cfg.Concurrency,
 			"exportHost":    cfg.ExportHost,
 			"exportScheme":  cfg.ExportScheme,
-			"blacklistTtl":  int(cfg.BlacklistTTL.Seconds()),
+			"blacklistTtlSeconds": int(cfg.BlacklistTTL.Seconds()),
 		})
 	})
 
