@@ -381,6 +381,27 @@ func (s *Service) BlacklistByPort(ctx context.Context, port uint16, reason strin
 	return s.BlacklistByNodeKey(ctx, row.NodeKey, reason)
 }
 
+// ClearBlacklist removes every blacklist entry and clears node blacklisted flags.
+func (s *Service) ClearBlacklist(ctx context.Context) (int64, error) {
+	var deleted int64
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Where("1 = 1").Delete(&relationalProxyPoolBlacklist{})
+		if result.Error != nil {
+			return result.Error
+		}
+		deleted = result.RowsAffected
+		return tx.Model(&relationalProxyPoolNode{}).Where("blacklisted = ?", true).Updates(map[string]any{
+			"blacklisted": false,
+			"updated_at":  time.Now().UTC(),
+		}).Error
+	})
+	if err != nil {
+		return 0, err
+	}
+	_ = s.RestartListeners(ctx)
+	return deleted, nil
+}
+
 func (s *Service) ListNodes(ctx context.Context) ([]domain.PoolNode, error) {
 	var rows []relationalProxyPoolNode
 	if err := s.db.WithContext(ctx).Order("port ASC, id ASC").Find(&rows).Error; err != nil {

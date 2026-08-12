@@ -168,8 +168,8 @@ export function addBlacklist(key: string, reason: string, durationSeconds: numbe
   return apiRequest("/api/admin/v1/proxy-pool/blacklist", { method: "POST", body: { key, reason, durationSeconds } }, () => undefined);
 }
 
-export function removeBlacklist(key: string): Promise<void> {
-  return apiRequest(`/api/admin/v1/proxy-pool/blacklist/${encodeURIComponent(key)}`, { method: "DELETE" }, () => undefined);
+export function clearBlacklist(): Promise<{ deleted: number }> {
+  return apiRequest("/api/admin/v1/proxy-pool/blacklist", { method: "DELETE" }, (data) => data as { deleted: number });
 }
 
 export function updatePoolConfig(input: Partial<ProxyPoolConfigDTO>): Promise<ProxyPoolConfigDTO> {

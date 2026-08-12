@@ -14,6 +14,7 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   addBlacklist,
+  clearBlacklist,
   createSource,
   deleteSource,
   getConfig,
@@ -348,6 +349,16 @@ export function ProxyPoolPage() {
     onError: (error: Error) => toast.error(error.message || t("proxyPool.operationFailed")),
   });
 
+  const clearBlacklistMutation = useMutation({
+    mutationFn: () => clearBlacklist(),
+    onSuccess: (result) => {
+      setBlacklistPage(1);
+      invalidate();
+      toast.success(t("proxyPool.blacklistCleared", { count: result.deleted ?? 0 }));
+    },
+    onError: (error: Error) => toast.error(error.message || t("proxyPool.operationFailed")),
+  });
+
   const sources = sourcesQuery.data?.items ?? [];
   const nodes = nodesQuery.data?.items ?? [];
   const blacklist = blacklistQuery.data?.items ?? [];
@@ -627,7 +638,7 @@ export function ProxyPoolPage() {
               <TableHead>{t("proxyPool.blacklistKey")}</TableHead>
               <TableHead>{t("proxyPool.blacklistReason")}</TableHead>
               <TableHead>{t("proxyPool.until")}</TableHead>
-              <TableHead className="w-[80px]" />
+              <TableHead className="w-[120px]" />
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -643,7 +654,7 @@ export function ProxyPoolPage() {
                   <TableCell className="font-mono text-xs">{entry.key}</TableCell>
                   <TableCell>{entry.reason}</TableCell>
                   <TableCell className="text-xs text-muted-foreground">{entry.until ? new Date(entry.until).toLocaleString() : "-"}</TableCell>
-                  <TableCell>
+                  <TableCell className="whitespace-nowrap text-right">
                     <Button type="button" size="icon" variant="ghost" onClick={() => removeBlacklistMutation.mutate(entry.key)}>
                       <Trash2 className="size-4" />
                     </Button>
@@ -653,6 +664,22 @@ export function ProxyPoolPage() {
             )}
           </TableBody>
         </Table>
+        <div className="flex justify-end">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              if (window.confirm(t("proxyPool.clearBlacklistConfirm"))) {
+                clearBlacklistMutation.mutate();
+              }
+            }}
+            disabled={clearBlacklistMutation.isPending || blacklistTotal === 0}
+          >
+            {clearBlacklistMutation.isPending ? <Spinner className="size-4" /> : <Trash2 className="size-4" />}
+            {t("proxyPool.deleteAllBlacklist")}
+          </Button>
+        </div>
         {blacklistTotal > 0 ? (
           <Pagination
             page={blacklistResultPage}

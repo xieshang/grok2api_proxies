@@ -273,6 +273,15 @@ func RegisterHTTP(router *gin.RouterGroup, service *Service) {
 		response.Success(c, http.StatusOK, gin.H{"ok": true})
 	})
 
+	router.DELETE("/proxy-pool/blacklist", func(c *gin.Context) {
+		deleted, err := service.ClearBlacklist(c.Request.Context())
+		if err != nil {
+			response.Error(c, http.StatusInternalServerError, "proxy_pool_blacklist_failed", "clear failed")
+			return
+		}
+		response.Success(c, http.StatusOK, gin.H{"deleted": deleted})
+	})
+
 	router.DELETE("/proxy-pool/blacklist/:key", func(c *gin.Context) {
 		key := c.Param("key")
 		if err := service.RemoveBlacklist(c.Request.Context(), key); err != nil {
@@ -337,7 +346,6 @@ func RegisterHTTP(router *gin.RouterGroup, service *Service) {
 			"exportScheme":  cfg.ExportScheme,
 			"blacklistTtl":  int(cfg.BlacklistTTL.Seconds()),
 		})
-	})
 	})
 
 }
