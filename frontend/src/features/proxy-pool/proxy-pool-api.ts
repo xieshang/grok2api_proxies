@@ -97,6 +97,13 @@ export type ProxyPoolBlacklistEntry = {
   created: string;
 };
 
+export type ProxyPoolBlacklistListDTO = {
+  items: ProxyPoolBlacklistEntry[];
+  page: number;
+  pageSize: number;
+  total: number;
+};
+
 export function listSources(): Promise<{ items: ProxyPoolSourceDTO[] }> {
   return apiRequest("/api/admin/v1/proxy-pool/sources", {}, (data) => data as { items: ProxyPoolSourceDTO[] });
 }
@@ -133,8 +140,21 @@ export function testNode(id: string): Promise<NodeTestResultDTO> {
   return apiRequest(`/api/admin/v1/proxy-pool/nodes/${id}/test`, { method: "POST" }, (data) => data as NodeTestResultDTO);
 }
 
-export function listBlacklist(): Promise<{ items: ProxyPoolBlacklistEntry[] }> {
-  return apiRequest("/api/admin/v1/proxy-pool/blacklist", {}, (data) => data as { items: ProxyPoolBlacklistEntry[] });
+export function listBlacklist(input: { page?: number; pageSize?: number } = {}): Promise<ProxyPoolBlacklistListDTO> {
+  const query = new URLSearchParams({
+    page: String(input.page ?? 1),
+    pageSize: String(input.pageSize ?? 20),
+  });
+  return apiRequest(`/api/admin/v1/proxy-pool/blacklist?${query}`, {}, (data) => {
+    const raw = data as Partial<ProxyPoolBlacklistListDTO> & { items?: ProxyPoolBlacklistEntry[] };
+    const items = Array.isArray(raw.items) ? raw.items : [];
+    return {
+      items,
+      page: raw.page ?? input.page ?? 1,
+      pageSize: raw.pageSize ?? input.pageSize ?? 20,
+      total: raw.total ?? items.length,
+    };
+  });
 }
 
 export function addBlacklist(key: string, reason: string, durationSeconds: number): Promise<void> {

@@ -32,6 +32,7 @@ import {
 } from "@/features/proxy-pool/proxy-pool-api";
 import { ErrorState } from "@/shared/components/data-state";
 import { PageHeader } from "@/shared/components/page-header";
+import { Pagination } from "@/shared/components/pagination";
 
 function formatTestHistory(history?: number[] | null, fallbackMs?: number): string {
   const items = Array.isArray(history) ? history.filter((v) => typeof v === "number") : [];
@@ -87,6 +88,8 @@ export function ProxyPoolPage() {
   const [sourceForm, setSourceForm] = useState({ name: "", url: "", enabled: true, refreshInterval: 3600 });
   const [blacklistKey, setBlacklistKey] = useState("");
   const [blacklistReason, setBlacklistReason] = useState("manual");
+  const [blacklistPage, setBlacklistPage] = useState(1);
+  const [blacklistPageSize, setBlacklistPageSize] = useState(20);
   const toastedJobRef = useRef<string>("");
 
   const jobsQuery = useQuery({
@@ -108,7 +111,11 @@ export function ProxyPoolPage() {
     queryFn: listNodes,
     refetchInterval: jobRunning ? 3_000 : 10_000,
   });
-  const blacklistQuery = useQuery({ queryKey: ["proxy-pool-blacklist"], queryFn: listBlacklist, refetchInterval: 15_000 });
+  const blacklistQuery = useQuery({
+    queryKey: ["proxy-pool-blacklist", blacklistPage, blacklistPageSize],
+    queryFn: () => listBlacklist({ page: blacklistPage, pageSize: blacklistPageSize }),
+    refetchInterval: 15_000,
+  });
   const configQuery = useQuery({ queryKey: ["proxy-pool-config"], queryFn: getConfig });
 
   function invalidate() {
@@ -258,6 +265,7 @@ export function ProxyPoolPage() {
     mutationFn: () => addBlacklist(blacklistKey.trim(), blacklistReason.trim() || "manual", configQuery.data?.blacklistTtlSeconds ?? 86400),
     onSuccess: () => {
       setBlacklistKey("");
+      setBlacklistPage(1);
       invalidate();
       toast.success(t("proxyPool.blacklistAdded"));
     },
@@ -267,6 +275,9 @@ export function ProxyPoolPage() {
   const removeBlacklistMutation = useMutation({
     mutationFn: (key: string) => removeBlacklist(key),
     onSuccess: () => {
+      if (blacklist.length <= 1 && blacklistPage > 1) {
+        setBlacklistPage((page) => Math.max(1, page - 1));
+      }
       invalidate();
       toast.success(t("proxyPool.blacklistRemoved"));
     },
@@ -276,6 +287,9 @@ export function ProxyPoolPage() {
   const sources = sourcesQuery.data?.items ?? [];
   const nodes = nodesQuery.data?.items ?? [];
   const blacklist = blacklistQuery.data?.items ?? [];
+  const blacklistTotal = blacklistQuery.data?.total ?? 0;
+  const blacklistResultPage = blacklistQuery.data?.page ?? blacklistPage;
+  const blacklistResultPageSize = blacklistQuery.data?.pageSize ?? blacklistPageSize;
   const loading = sourcesQuery.isLoading || nodesQuery.isLoading;
   const error = sourcesQuery.error || nodesQuery.error;
   const testConcurrency = Math.max(1, configQuery.data?.concurrency ?? 16);
@@ -568,6 +582,18 @@ export function ProxyPoolPage() {
             )}
           </TableBody>
         </Table>
+        {blacklistTotal > 0 ? (
+          <Pagination
+            page={blacklistResultPage}
+            pageSize={blacklistResultPageSize}
+            total={blacklistTotal}
+            onPageChange={setBlacklistPage}
+            onPageSizeChange={(value) => {
+              setBlacklistPageSize(value);
+              setBlacklistPage(1);
+            }}
+          />
+        ) : null}
       </section>
 
       <Dialog open={sourceOpen} onOpenChange={setSourceOpen}>

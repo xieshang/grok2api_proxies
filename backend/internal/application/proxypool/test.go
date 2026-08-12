@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/application/proxypool/sbox"
 	domain "github.com/chenyme/grok2api/backend/internal/domain/proxypool"
+	"gorm.io/gorm"
 )
 
 const (
@@ -17,6 +19,12 @@ const (
 	DefaultProbeTimeout = sbox.DefaultProbeTimeout
 	maxFailStreak       = 4
 	maxHistoryLen       = 4
+	// preferredPoolSlots is the front window kept for the most stable nodes.
+	// When the pool is larger, post-test rebalance moves unstable front nodes back
+	// and promotes stable rear nodes forward (by rewriting dedicated local ports).
+	preferredPoolSlots = 200
+	// temporaryPortBase frees the unique port index during two-phase reassignment.
+	temporaryPortBase = 1_000_000
 )
 
 func appendTestHistory(raw string, value int) string {
@@ -229,10 +237,155 @@ func (s *Service) testAllNodes(ctx context.Context, jobID string) (domain.TestRe
 			needRestart = true
 		}
 	}
+	rebalanced, rebalanceErr := s.rebalancePreferredPorts(ctx)
+	if rebalanceErr != nil {
+		slog.Warn("proxy_pool_rebalance_failed", "error", rebalanceErr)
+	}
+	if rebalanced {
+		needRestart = true
+		slog.Info("proxy_pool_rebalance", "preferred_slots", preferredPoolSlots, "changed", true)
+	}
 	if needRestart {
 		_ = s.RestartListeners(ctx)
 	}
 	return res, nil
+}
+
+// nodePreferenceScore ranks nodes for the front preferredPoolSlots window.
+// Higher is better (more stable / lower latency). Unhealthy and flaky nodes score lowest.
+func nodePreferenceScore(row relationalProxyPoolNode, maxLatencyMS int) int {
+	if maxLatencyMS <= 0 {
+		maxLatencyMS = 3000
+	}
+	history := parseHistoryJSON(row.TestHistoryJSON)
+	historyFails := 0
+	for _, v := range history {
+		if v < 0 {
+			historyFails++
+		}
+	}
+	latency := row.TestLatencyMS
+	if latency <= 0 {
+		latency = row.LatencyMS
+	}
+	if latency <= 0 {
+		latency = maxLatencyMS * 10
+	}
+
+	score := 0
+	if row.Healthy {
+		score += 10_000_000
+	}
+	score -= row.ConsecutiveFailures * 200_000
+	score -= historyFails * 100_000
+	if latency > maxLatencyMS {
+		score -= (latency - maxLatencyMS) * 10
+	}
+	score -= latency
+	return score
+}
+
+func preferredFrontNeedsRebalance(rows []relationalProxyPoolNode, slots, maxLatencyMS int) bool {
+	if slots <= 0 || len(rows) <= slots {
+		return false
+	}
+	type ranked struct {
+		id    uint64
+		score int
+		port  int
+	}
+	all := make([]ranked, len(rows))
+	for i, row := range rows {
+		all[i] = ranked{id: row.ID, score: nodePreferenceScore(row, maxLatencyMS), port: row.Port}
+	}
+	byScore := append([]ranked(nil), all...)
+	sort.SliceStable(byScore, func(i, j int) bool {
+		if byScore[i].score != byScore[j].score {
+			return byScore[i].score > byScore[j].score
+		}
+		if byScore[i].port != byScore[j].port {
+			return byScore[i].port < byScore[j].port
+		}
+		return byScore[i].id < byScore[j].id
+	})
+	idealFront := make(map[uint64]struct{}, slots)
+	for i := 0; i < slots && i < len(byScore); i++ {
+		idealFront[byScore[i].id] = struct{}{}
+	}
+	for i := 0; i < slots && i < len(rows); i++ {
+		if _, ok := idealFront[rows[i].ID]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// rebalancePreferredPorts rewrites dedicated local ports so the most stable nodes
+// occupy the lowest ports (front window) when the pool exceeds preferredPoolSlots.
+func (s *Service) rebalancePreferredPorts(ctx context.Context) (bool, error) {
+	var rows []relationalProxyPoolNode
+	if err := s.db.WithContext(ctx).Where("blacklisted = ?", false).Order("port ASC, id ASC").Find(&rows).Error; err != nil {
+		return false, err
+	}
+	if len(rows) <= preferredPoolSlots {
+		return false, nil
+	}
+	maxLatencyMS := s.Config().MaxLatencyMS
+	if maxLatencyMS <= 0 {
+		maxLatencyMS = 3000
+	}
+	if !preferredFrontNeedsRebalance(rows, preferredPoolSlots, maxLatencyMS) {
+		return false, nil
+	}
+
+	type ranked struct {
+		row   relationalProxyPoolNode
+		score int
+	}
+	ordered := make([]ranked, len(rows))
+	for i, row := range rows {
+		ordered[i] = ranked{row: row, score: nodePreferenceScore(row, maxLatencyMS)}
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if ordered[i].score != ordered[j].score {
+			return ordered[i].score > ordered[j].score
+		}
+		if ordered[i].row.Port != ordered[j].row.Port {
+			return ordered[i].row.Port < ordered[j].row.Port
+		}
+		return ordered[i].row.ID < ordered[j].row.ID
+	})
+
+	basePort := int(s.Config().BasePort)
+	if basePort <= 0 {
+		basePort = 24000
+	}
+	now := nowUTC()
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Phase 1: move every row onto a unique temporary port so the unique index
+		// never collides while we rewrite the preferred front window.
+		for _, item := range ordered {
+			tempPort := temporaryPortBase + int(item.row.ID)
+			if err := tx.Model(&relationalProxyPoolNode{}).Where("id = ?", item.row.ID).Update("port", tempPort).Error; err != nil {
+				return err
+			}
+		}
+		// Phase 2: most stable → lowest ports (front); unstable → back.
+		for i, item := range ordered {
+			port := basePort + i
+			if err := tx.Model(&relationalProxyPoolNode{}).Where("id = ?", item.row.ID).Updates(map[string]any{
+				"port":       port,
+				"updated_at": now,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // StartTestAllNodes starts an async test-all job. Returns job id or error if busy.

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	domain "github.com/chenyme/grok2api/backend/internal/domain/proxypool"
+	"github.com/chenyme/grok2api/backend/internal/repository"
 	"github.com/chenyme/grok2api/backend/internal/shared/response"
 	"github.com/gin-gonic/gin"
 )
@@ -192,7 +193,10 @@ func RegisterHTTP(router *gin.RouterGroup, service *Service) {
 	})
 
 	router.GET("/proxy-pool/blacklist", func(c *gin.Context) {
-		values, err := service.ListBlacklist(c.Request.Context())
+		page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+		pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
+		page, pageSize = repository.NormalizePage(page, pageSize, repository.DefaultPageSize)
+		values, total, err := service.ListBlacklistPage(c.Request.Context(), page, pageSize)
 		if err != nil {
 			response.Error(c, http.StatusInternalServerError, "proxy_pool_list_failed", "list blacklist failed")
 			return
@@ -206,7 +210,12 @@ func RegisterHTTP(router *gin.RouterGroup, service *Service) {
 				"created": value.Created,
 			})
 		}
-		response.Success(c, http.StatusOK, gin.H{"items": items})
+		response.Success(c, http.StatusOK, gin.H{
+			"items":    items,
+			"page":     page,
+			"pageSize": pageSize,
+			"total":    total,
+		})
 	})
 
 	router.POST("/proxy-pool/blacklist", func(c *gin.Context) {

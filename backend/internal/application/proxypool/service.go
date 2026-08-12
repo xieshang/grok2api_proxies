@@ -9,6 +9,7 @@ import (
 
 	"github.com/chenyme/grok2api/backend/internal/application/proxypool/sbox"
 	domain "github.com/chenyme/grok2api/backend/internal/domain/proxypool"
+	"github.com/chenyme/grok2api/backend/internal/repository"
 	"gorm.io/gorm"
 )
 
@@ -183,6 +184,39 @@ func (s *Service) ListBlacklist(ctx context.Context) ([]domain.BlacklistEntry, e
 		})
 	}
 	return out, nil
+}
+
+// ListBlacklistPage returns a page of active blacklist entries with total count.
+func (s *Service) ListBlacklistPage(ctx context.Context, page, pageSize int) ([]domain.BlacklistEntry, int64, error) {
+	page, pageSize = repository.NormalizePage(page, pageSize, repository.DefaultPageSize)
+	now := time.Now().UTC()
+	base := s.db.WithContext(ctx).Model(&relationalProxyPoolBlacklist{}).
+		Where("until IS NULL OR until > ?", now)
+
+	var total int64
+	if err := base.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	var rows []relationalProxyPoolBlacklist
+	if err := s.db.WithContext(ctx).
+		Where("until IS NULL OR until > ?", now).
+		Order("created_at DESC").
+		Offset((page - 1) * pageSize).
+		Limit(pageSize).
+		Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	out := make([]domain.BlacklistEntry, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, domain.BlacklistEntry{
+			Key:     row.NodeKey,
+			Reason:  row.Reason,
+			Until:   row.Until,
+			Created: row.CreatedAt,
+		})
+	}
+	return out, total, nil
 }
 
 func (s *Service) CreateSource(ctx context.Context, name, rawURL string, enabled bool, refreshInterval int) (domain.PoolSource, error) {
