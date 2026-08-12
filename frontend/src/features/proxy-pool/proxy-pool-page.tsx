@@ -386,24 +386,49 @@ export function ProxyPoolPage() {
         title={t("proxyPool.title")}
         description={t("proxyPool.description")}
         actions={
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" variant="outline" onClick={() => setConfigOpen(true)}>
-              <Pencil className="size-4" />
-              {t("proxyPool.editConfig")}
-            </Button>
-            <Button type="button" size="sm" variant="secondary" onClick={openCreateSource}>
-              <Plus className="size-4" />
-              {t("proxyPool.addSource")}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => refreshMutation.mutate()}
-              disabled={refreshMutation.isPending || jobRunning || testAllMutation.isPending}
-            >
-              {refreshMutation.isPending || (isRefreshJob && jobRunning) ? <Spinner className="size-4" /> : <RefreshCw className="size-4" />}
-              {t("proxyPool.refresh")}
-            </Button>
+          <div className="flex flex-col items-end gap-2">
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => setConfigOpen(true)}>
+                <Pencil className="size-4" />
+                {t("proxyPool.editConfig")}
+              </Button>
+              <Button type="button" size="sm" variant="secondary" onClick={openCreateSource}>
+                <Plus className="size-4" />
+                {t("proxyPool.addSource")}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => refreshMutation.mutate()}
+                disabled={refreshMutation.isPending || jobRunning || testAllMutation.isPending}
+              >
+                {refreshMutation.isPending || (isRefreshJob && jobRunning) ? <Spinner className="size-4" /> : <RefreshCw className="size-4" />}
+                {t("proxyPool.refresh")}
+              </Button>
+            </div>
+            {isRefreshJob && (jobRunning || jobProgress.done > 0) ? (
+              <div className="w-full min-w-[240px] max-w-sm space-y-1.5 rounded-lg border bg-muted/40 px-3 py-2">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span className="font-medium text-foreground">{t("proxyPool.refresh")}</span>
+                  <span className="tabular-nums">
+                    {jobProgress.done}/{jobProgress.total || "—"} · {t("proxyPool.healthy")} {jobProgress.healthy}
+                  </span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-background">
+                  <div
+                    className="h-full rounded-full bg-sky-500 transition-[width] duration-300 ease-out"
+                    style={{
+                      width: `${jobProgress.total > 0 ? Math.min(100, Math.round((jobProgress.done / jobProgress.total) * 100)) : jobRunning ? 8 : 0}%`,
+                    }}
+                  />
+                </div>
+                {jobRunning ? (
+                  <div className="text-right text-[11px] tabular-nums text-muted-foreground">
+                    {jobProgress.total > 0 ? Math.min(100, Math.round((jobProgress.done / jobProgress.total) * 100)) : 0}%
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         }
       />
@@ -500,15 +525,7 @@ export function ProxyPoolPage() {
           <div className="flex flex-col items-end gap-2 sm:min-w-[320px]">
             <div className="flex flex-wrap items-center justify-end gap-2">
               <div className="text-xs text-muted-foreground">
-                {jobRunning
-                  ? t("proxyPool.jobProgress", {
-                      done: jobProgress.done,
-                      total: progressTotal || jobProgress.total,
-                      healthy: jobProgress.healthy,
-                      failed: jobProgress.failed,
-                      concurrency: jobProgress.concurrency || testConcurrency,
-                    })
-                  : t("proxyPool.testAllHint", { concurrency: testConcurrency, count: testableNodes.length })}
+                {t("proxyPool.testAllHint", { concurrency: testConcurrency, count: testableNodes.length })}
               </div>
               <Button
                 type="button"
@@ -521,17 +538,30 @@ export function ProxyPoolPage() {
                 {t("proxyPool.testAll")}
               </Button>
             </div>
-            {showProgress ? (
-              <div className="w-full space-y-1">
-                <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+            {isTestAllJob && (jobRunning || jobProgress.done > 0) ? (
+              <div className="w-full space-y-1.5 rounded-lg border bg-muted/40 px-3 py-2">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span className="font-medium text-foreground">{t("proxyPool.testAll")}</span>
+                  <span className="tabular-nums">
+                    {jobProgress.done}/{progressTotal || jobProgress.total || "—"} · {t("proxyPool.healthy")} {jobProgress.healthy} ·{" "}
+                    {t("proxyPool.unhealthy")} {jobProgress.failed}
+                  </span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-background">
                   <div
-                    className="h-full rounded-full bg-primary transition-[width] duration-300 ease-out"
+                    className="h-full rounded-full bg-emerald-500 transition-[width] duration-300 ease-out"
                     style={{
-                      width: `${jobRunning ? progressPercent : progressTotal > 0 && jobProgress.done >= progressTotal ? 100 : progressPercent}%`,
+                      width: `${
+                        jobRunning
+                          ? progressPercent
+                          : progressTotal > 0 && jobProgress.done >= progressTotal
+                            ? 100
+                            : progressPercent
+                      }%`,
                     }}
                   />
                 </div>
-                {jobRunning ? <div className="text-right text-[11px] text-muted-foreground">{progressPercent}%</div> : null}
+                {jobRunning ? <div className="text-right text-[11px] tabular-nums text-muted-foreground">{progressPercent}%</div> : null}
               </div>
             ) : null}
           </div>
@@ -638,7 +668,22 @@ export function ProxyPoolPage() {
               <TableHead>{t("proxyPool.blacklistKey")}</TableHead>
               <TableHead>{t("proxyPool.blacklistReason")}</TableHead>
               <TableHead>{t("proxyPool.until")}</TableHead>
-              <TableHead className="w-[120px]" />
+              <TableHead className="w-[120px] text-right">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    if (window.confirm(t("proxyPool.clearBlacklistConfirm"))) {
+                      clearBlacklistMutation.mutate();
+                    }
+                  }}
+                  disabled={clearBlacklistMutation.isPending || blacklistTotal === 0}
+                >
+                  {clearBlacklistMutation.isPending ? <Spinner className="size-4" /> : <Trash2 className="size-4" />}
+                  {t("proxyPool.deleteAllBlacklist")}
+                </Button>
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -664,22 +709,6 @@ export function ProxyPoolPage() {
             )}
           </TableBody>
         </Table>
-        <div className="flex justify-end">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              if (window.confirm(t("proxyPool.clearBlacklistConfirm"))) {
-                clearBlacklistMutation.mutate();
-              }
-            }}
-            disabled={clearBlacklistMutation.isPending || blacklistTotal === 0}
-          >
-            {clearBlacklistMutation.isPending ? <Spinner className="size-4" /> : <Trash2 className="size-4" />}
-            {t("proxyPool.deleteAllBlacklist")}
-          </Button>
-        </div>
         {blacklistTotal > 0 ? (
           <Pagination
             page={blacklistResultPage}
