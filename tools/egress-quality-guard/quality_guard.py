@@ -860,7 +860,8 @@ class Guard:
             result = self.api.quality_test(node_id)
         except Exception as exc:
             if self._probe_account_unavailable(exc):
-                self._defer_no_account(state, node, now, "quality_probe_deferred", trigger=trigger)
+                # 质量检测暂不可用时直接删除节点
+                self._handle_abnormal(nodes, node, "probe_no_account", now)
                 return
             self._bump_statistic("active", "errors")
             state["error_strikes"] = int(state.get("error_strikes", 0)) + 1
@@ -868,7 +869,14 @@ class Guard:
             log_event("quality_probe_failed", node_id=node_id, node_name=node.get("name"), trigger=trigger, error_type=type(exc).__name__, strikes=state["error_strikes"])
             if trigger == "scheduled" and state["error_strikes"] >= self.config.consecutive_errors:
                 self._handle_abnormal(nodes, node, "probe_errors", now)
-            return
+                return
+            if state["error_strikes"] >= self.config.consecutive_errors:
+                self._handle_abnormal(nodes, node, "probe_errors", now)
+                return
+            # New: direct deletion on probe failure (no quarantine)
+            if state["error_strikes"] >= self.config.consecutive_errors:
+                self._handle_abnormal(nodes, node, "probe_errors", now)
+                return
         classification, reason = classify_result(result, self.config)
         self._record_probe(node, result, classification, reason, now)
         if classification == "hard" or (

@@ -25,6 +25,7 @@ import {
   refreshAll,
   removeBlacklist,
   testAllNodes,
+  testFailedNodes,
   testNode,
   updatePoolConfig,
   updateSource,
@@ -92,16 +93,17 @@ export function ProxyPoolPage() {
   const [editingSourceId, setEditingSourceId] = useState<string | null>(null);
   const [sourceForm, setSourceForm] = useState({ name: "", url: "", enabled: true, refreshInterval: 3600 });
   const [configOpen, setConfigOpen] = useState(false);
-  const [configForm, setConfigForm] = useState<ProxyPoolConfigDTO>({
-    basePort: 24000,
-    maxLatencyMs: 3000,
-    concurrency: 16,
-    exportHost: "127.0.0.1",
-    exportScheme: "http",
-    blacklistTtlSeconds: 86400,
-    testIntervalSeconds: 300,
-    refreshIntervalSeconds: 3600,
-  });
+const [configForm, setConfigForm] = useState<ProxyPoolConfigDTO>({
+  basePort: 24000,
+  maxLatencyMs: 3000,
+  concurrency: 16,
+  exportHost: "127.0.0.1",
+  exportScheme: "http",
+  blacklistTtlSeconds: 86400,
+  testIntervalSeconds: 300,
+  refreshIntervalSeconds: 3600,
+  maxSubscriptionExportNodes: 0, // 0 = auto (all healthy non-blacklisted nodes)
+});
   const [blacklistKey, setBlacklistKey] = useState("");
   const [blacklistReason, setBlacklistReason] = useState("manual");
   const [blacklistPage, setBlacklistPage] = useState(1);
@@ -121,6 +123,8 @@ export function ProxyPoolPage() {
   const jobProgress = jobToProgress(jobsQuery.data?.current);
   const jobRunning = jobProgress.running;
   const isTestAllJob = jobProgress.type === "test_all";
+  const isTestFailedJob = jobProgress.type === "test_failed";
+  const isTestJob = isTestAllJob || isTestFailedJob;
   const isRefreshJob = jobProgress.type === "refresh";
 
   const sourcesQuery = useQuery({ queryKey: ["proxy-pool-sources"], queryFn: listSources, refetchInterval: 15_000 });
@@ -135,11 +139,6 @@ export function ProxyPoolPage() {
     refetchInterval: 15_000,
   });
   const configQuery = useQuery({ queryKey: ["proxy-pool-config"], queryFn: getConfig });
-  const validNodesQuery = useQuery({
-    queryKey: ["proxy-pool-valid-nodes"],
-    queryFn: () => listNodes({ page: 1, pageSize: 2000 }),
-    refetchInterval: 60_000,
-  });
 
   useEffect(() => {
     const data = configQuery.data;
@@ -155,13 +154,13 @@ export function ProxyPoolPage() {
       blacklistTtlSeconds: data.blacklistTtlSeconds ?? 86400,
       testIntervalSeconds: data.testIntervalSeconds ?? 300,
       refreshIntervalSeconds: data.refreshIntervalSeconds ?? 3600,
+      maxSubscriptionExportNodes: data.maxSubscriptionExportNodes ?? 0,
     });
   }, [configQuery.data]);
 
   function invalidate() {
     void queryClient.invalidateQueries({ queryKey: ["proxy-pool-sources"] });
     void queryClient.invalidateQueries({ queryKey: ["proxy-pool-nodes"] });
-    void queryClient.invalidateQueries({ queryKey: ["proxy-pool-valid-nodes"] });
     void queryClient.invalidateQueries({ queryKey: ["proxy-pool-blacklist"] });
     void queryClient.invalidateQueries({ queryKey: ["proxy-pool-config"] });
     void queryClient.invalidateQueries({ queryKey: ["proxy-pool-jobs"] });
@@ -200,9 +199,9 @@ export function ProxyPoolPage() {
       toast.error(current.error);
       return;
     }
-    if (current.type === "test_all") {
+    if (current.type === "test_all" || current.type === "test_failed") {
       toast.success(
-        t("proxyPool.testAllDone", {
+        t(current.type === "test_failed" ? "proxyPool.testFailedDone" : "proxyPool.testAllDone", {
           healthy: current.healthy,
           tested: current.total || current.done,
           failed: current.failed,
@@ -329,6 +328,14 @@ export function ProxyPoolPage() {
     onError: (error: Error) => toast.error(error.message || t("proxyPool.operationFailed")),
   });
 
+  const testFailedMutation = useMutation({
+    mutationFn: testFailedNodes,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["proxy-pool-jobs"] });
+    },
+    onError: (error: Error) => toast.error(error.message || t("proxyPool.operationFailed")),
+  });
+
   const testNodeMutation = useMutation({
     mutationFn: (id: string) => testNode(id),
     onSuccess: (result) => {
@@ -380,6 +387,8 @@ export function ProxyPoolPage() {
   const sources = sourcesQuery.data?.items ?? [];
   const nodes = nodesQuery.data?.items ?? [];
   const nodesTotal = nodesQuery.data?.total ?? 0;
+  const healthyTotal = nodesQuery.data?.healthyTotal ?? 0;
+  const unhealthyTotal = nodesQuery.data?.unhealthyTotal ?? 0;
   const nodesResultPage = nodesQuery.data?.page ?? nodesPage;
   const nodesResultPageSize = nodesQuery.data?.pageSize ?? nodesPageSize;
   const blacklist = blacklistQuery.data?.items ?? [];
@@ -389,15 +398,22 @@ export function ProxyPoolPage() {
   const loading = sourcesQuery.isLoading || nodesQuery.isLoading;
   const error = sourcesQuery.error || nodesQuery.error;
   const testConcurrency = Math.max(1, configQuery.data?.concurrency ?? 16);
-  const testableNodes = nodes.filter((node) => !node.blacklisted);
-  const progressTotal = jobProgress.total > 0 ? jobProgress.total : isTestAllJob ? testableNodes.length : jobProgress.total;
+  const progressTotal = jobProgress.total > 0 ? jobProgress.total : isTestJob ? (isTestFailedJob ? unhealthyTotal : healthyTotal) : jobProgress.total;
   const progressPercent = progressTotal > 0 ? Math.round((jobProgress.done / progressTotal) * 100) : 0;
+  const testBusy = jobRunning || refreshMutation.isPending || testAllMutation.isPending || testFailedMutation.isPending;
 
   function handleTestAll() {
-    if (jobRunning || testableNodes.length === 0 || testAllMutation.isPending) {
+    if (testBusy || healthyTotal === 0) {
       return;
     }
     testAllMutation.mutate();
+  }
+
+  function handleTestFailed() {
+    if (testBusy || unhealthyTotal === 0) {
+      return;
+    }
+    testFailedMutation.mutate();
   }
 
   return (
@@ -420,7 +436,7 @@ export function ProxyPoolPage() {
                 type="button"
                 size="sm"
                 onClick={() => refreshMutation.mutate()}
-                disabled={refreshMutation.isPending || jobRunning || testAllMutation.isPending}
+                disabled={testBusy}
               >
                 {refreshMutation.isPending || (isRefreshJob && jobRunning) ? <Spinner className="size-4" /> : <RefreshCw className="size-4" />}
                 {t("proxyPool.refresh")}
@@ -491,10 +507,15 @@ export function ProxyPoolPage() {
             {t("proxyPool.poolRefreshInterval")}: {configQuery.data?.refreshIntervalSeconds ?? "-"} s
           </div>
           <div>
-            {t("proxyPool.validNodes")}:{" "}
-            {validNodesQuery.data
-              ? validNodesQuery.data.items.filter((n) => n.healthy && !n.blacklisted && n.port > 0).length
+            {t("proxyPool.maxSubscriptionExport")}:{" "}
+            {configQuery.data
+              ? configQuery.data.maxSubscriptionExportNodes > 0
+                ? configQuery.data.maxSubscriptionExportNodes
+                : t("proxyPool.maxSubscriptionExportAuto")
               : "—"}
+          </div>
+          <div>
+            {t("proxyPool.validNodes")}: {nodesQuery.data ? healthyTotal : "—"}
           </div>
         </div>
       </section>
@@ -554,23 +575,35 @@ export function ProxyPoolPage() {
           <div className="flex flex-col items-end gap-2 sm:min-w-[320px]">
             <div className="flex flex-wrap items-center justify-end gap-2">
               <div className="text-xs text-muted-foreground">
-                {t("proxyPool.testAllHint", { concurrency: testConcurrency, count: testableNodes.length })}
+                {t("proxyPool.testAllHint", { concurrency: testConcurrency, count: healthyTotal })}
               </div>
               <Button
                 type="button"
                 size="sm"
                 variant="secondary"
                 onClick={() => handleTestAll()}
-                disabled={jobRunning || testableNodes.length === 0 || refreshMutation.isPending || testAllMutation.isPending}
+                disabled={testBusy || healthyTotal === 0}
               >
                 {(jobRunning && isTestAllJob) || testAllMutation.isPending ? <Spinner className="size-4" /> : <Activity className="size-4" />}
                 {t("proxyPool.testAll")}
               </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => handleTestFailed()}
+                disabled={testBusy || unhealthyTotal === 0}
+              >
+                {(jobRunning && isTestFailedJob) || testFailedMutation.isPending ? <Spinner className="size-4" /> : <Activity className="size-4" />}
+                {t("proxyPool.testFailed")}
+              </Button>
             </div>
-            {isTestAllJob && (jobRunning || jobProgress.done > 0) ? (
+            {isTestJob && (jobRunning || jobProgress.done > 0) ? (
               <div className="w-full space-y-1.5 rounded-lg border bg-muted/40 px-3 py-2">
                 <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                  <span className="font-medium text-foreground">{t("proxyPool.testAll")}</span>
+                  <span className="font-medium text-foreground">
+                    {isTestFailedJob ? t("proxyPool.testFailed") : t("proxyPool.testAll")}
+                  </span>
                   <span className="tabular-nums">
                     {jobProgress.done}/{progressTotal || jobProgress.total || "—"} · {t("proxyPool.healthy")} {jobProgress.healthy} ·{" "}
                     {t("proxyPool.unhealthy")} {jobProgress.failed}
@@ -578,7 +611,7 @@ export function ProxyPoolPage() {
                 </div>
                 <div className="h-1.5 overflow-hidden rounded-full bg-background">
                   <div
-                    className="h-full rounded-full bg-emerald-500 transition-[width] duration-300 ease-out"
+                    className={`h-full rounded-full transition-[width] duration-300 ease-out ${isTestFailedJob ? "bg-amber-500" : "bg-emerald-500"}`}
                     style={{
                       width: `${
                         jobRunning
@@ -661,7 +694,7 @@ export function ProxyPoolPage() {
                         variant="ghost"
                         className="h-8 px-2"
                         onClick={() => testNodeMutation.mutate(nodeId)}
-                        disabled={jobRunning || testNodeMutation.isPending || node.blacklisted}
+                        disabled={testBusy || testNodeMutation.isPending || node.blacklisted}
                       >
                         {rowTesting ? <Spinner className="size-4" /> : <Activity className="size-4" />}
                         {t("proxyPool.testNode")}
@@ -688,7 +721,23 @@ export function ProxyPoolPage() {
       </section>
 
       <section className="space-y-3 rounded-xl border bg-card p-4">
-        <h2 className="text-sm font-medium">{t("proxyPool.blacklist")}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-medium">{t("proxyPool.blacklist")}</h2>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              if (window.confirm(t("proxyPool.clearBlacklistConfirm"))) {
+                clearBlacklistMutation.mutate();
+              }
+            }}
+            disabled={clearBlacklistMutation.isPending || blacklistTotal === 0}
+          >
+            {clearBlacklistMutation.isPending ? <Spinner className="size-4" /> : <Trash2 className="size-4" />}
+            {t("proxyPool.deleteAllBlacklist")}
+          </Button>
+        </div>
         <div className="flex flex-wrap items-end gap-2">
           <div className="space-y-1.5">
             <Label>{t("proxyPool.blacklistKey")}</Label>
@@ -709,22 +758,7 @@ export function ProxyPoolPage() {
               <TableHead>{t("proxyPool.blacklistKey")}</TableHead>
               <TableHead>{t("proxyPool.blacklistReason")}</TableHead>
               <TableHead>{t("proxyPool.until")}</TableHead>
-              <TableHead className="w-[120px] text-right">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    if (window.confirm(t("proxyPool.clearBlacklistConfirm"))) {
-                      clearBlacklistMutation.mutate();
-                    }
-                  }}
-                  disabled={clearBlacklistMutation.isPending || blacklistTotal === 0}
-                >
-                  {clearBlacklistMutation.isPending ? <Spinner className="size-4" /> : <Trash2 className="size-4" />}
-                  {t("proxyPool.deleteAllBlacklist")}
-                </Button>
-              </TableHead>
+              <TableHead className="w-[72px]" />
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -828,15 +862,15 @@ export function ProxyPoolPage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label>{t("proxyPool.testInterval")}</Label>
+              <Label>{t("proxyPool.maxSubscriptionExport")}</Label>
               <Input
                 type="number"
-                min={60}
-                max={86400}
-                value={configForm.testIntervalSeconds}
-                onChange={(e) => setConfigForm({ ...configForm, testIntervalSeconds: Number(e.target.value) || 300 })}
+                min={0}
+                max={100000}
+                value={configForm.maxSubscriptionExportNodes}
+                onChange={(e) => setConfigForm({ ...configForm, maxSubscriptionExportNodes: Math.max(0, Number(e.target.value) || 0) })}
               />
-              <p className="text-xs text-muted-foreground">{t("proxyPool.testIntervalHelp")}</p>
+              <p className="text-xs text-muted-foreground">{t("proxyPool.maxSubscriptionExportHelp")}</p>
             </div>
             <div className="space-y-1.5">
               <Label>{t("proxyPool.poolRefreshInterval")}</Label>

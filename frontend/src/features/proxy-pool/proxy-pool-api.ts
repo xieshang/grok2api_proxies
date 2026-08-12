@@ -38,6 +38,9 @@ export type ProxyPoolConfigDTO = {
   exportHost: string;
   exportScheme: string;
   blacklistTtlSeconds: number;
+  testIntervalSeconds: number;
+  refreshIntervalSeconds: number;
+  maxSubscriptionExportNodes: number; // 0 = auto (all healthy non-blacklisted nodes)
 };
 
 export type RefreshResultDTO = {
@@ -57,7 +60,7 @@ export type TestAllResultDTO = {
 
 export type ProxyPoolJobDTO = {
   id: string;
-  type: "test_all" | "refresh" | string;
+  type: "test_all" | "test_failed" | "refresh" | string;
   running: boolean;
   startedAt?: string;
   finishedAt?: string | null;
@@ -128,6 +131,9 @@ export type ProxyPoolNodeListDTO = {
   page: number;
   pageSize: number;
   total: number;
+  healthyTotal: number;
+  unhealthyTotal: number;
+  blacklistedTotal: number;
 };
 
 export function listNodes(input: { page?: number; pageSize?: number } = {}): Promise<ProxyPoolNodeListDTO> {
@@ -143,6 +149,9 @@ export function listNodes(input: { page?: number; pageSize?: number } = {}): Pro
       page: raw.page ?? input.page ?? 1,
       pageSize: raw.pageSize ?? input.pageSize ?? 20,
       total: raw.total ?? items.length,
+      healthyTotal: raw.healthyTotal ?? 0,
+      unhealthyTotal: raw.unhealthyTotal ?? 0,
+      blacklistedTotal: raw.blacklistedTotal ?? 0,
     };
   });
 }
@@ -153,6 +162,10 @@ export function refreshAll(): Promise<JobStartDTO> {
 
 export function testAllNodes(): Promise<JobStartDTO> {
   return apiRequest("/api/admin/v1/proxy-pool/nodes/test-all", { method: "POST" }, (data) => data as JobStartDTO);
+}
+
+export function testFailedNodes(): Promise<JobStartDTO> {
+  return apiRequest("/api/admin/v1/proxy-pool/nodes/test-failed", { method: "POST" }, (data) => data as JobStartDTO);
 }
 
 export function getJobs(): Promise<ProxyPoolJobsDTO> {

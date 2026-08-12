@@ -46,6 +46,7 @@ type Node struct {
 	ProbeLatencyMS              int
 	ExitIP                      string
 	ProbeError                  string
+	ProbeFailureCount           int // consecutive auto-probe failures; healthy resets to 0
 	ProbeProvider               ProbeProvider
 	IPv4Probe                   ProbeFamilyResult
 	IPv6Probe                   ProbeFamilyResult
@@ -75,6 +76,7 @@ type PublicNode struct {
 	ProbeLatencyMS       int
 	ExitIP               string
 	ProbeError           string
+	ProbeFailureCount    int
 	ProbeProvider        ProbeProvider
 	IPv4Probe            ProbeFamilyResult
 	IPv6Probe            ProbeFamilyResult
