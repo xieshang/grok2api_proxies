@@ -382,7 +382,6 @@ export function ProxyPoolPage() {
   const testableNodes = nodes.filter((node) => !node.blacklisted);
   const progressTotal = jobProgress.total > 0 ? jobProgress.total : isTestAllJob ? testableNodes.length : jobProgress.total;
   const progressPercent = progressTotal > 0 ? Math.round((jobProgress.done / progressTotal) * 100) : 0;
-  const showProgress = jobRunning || jobProgress.done > 0;
 
   function handleTestAll() {
     if (jobRunning || testableNodes.length === 0 || testAllMutation.isPending) {
