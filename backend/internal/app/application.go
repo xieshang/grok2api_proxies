@@ -563,17 +563,25 @@ func (a *Application) Run(ctx context.Context) error {
 	})
 
 	if a.proxyPool != nil {
+		// Intervals are re-read from pool config each cycle so admin edits apply without restart.
 		startBackground("proxy_pool_auto_test", func(taskCtx context.Context) error {
-			a.runPeriodicTask(taskCtx, 5*time.Minute, "proxy_pool_auto_test", func(runCtx context.Context) error {
-				return a.proxyPool.RunScheduledTests(runCtx)
-			})
+			a.runProxyPoolPeriodic(taskCtx, "proxy_pool_auto_test", func() time.Duration {
+				interval := a.proxyPool.Config().TestInterval
+				if interval < time.Minute {
+					return 5 * time.Minute
+				}
+				return interval
+			}, a.proxyPool.RunScheduledTests)
 			return nil
 		})
-		// Subscription pull/update: once per hour (also respects per-source RefreshInterval).
 		startBackground("proxy_pool_auto_refresh", func(taskCtx context.Context) error {
-			a.runPeriodicTask(taskCtx, time.Hour, "proxy_pool_auto_refresh", func(runCtx context.Context) error {
-				return a.proxyPool.RunScheduledRefresh(runCtx)
-			})
+			a.runProxyPoolPeriodic(taskCtx, "proxy_pool_auto_refresh", func() time.Duration {
+				interval := a.proxyPool.Config().RefreshInterval
+				if interval < time.Minute {
+					return time.Hour
+				}
+				return interval
+			}, a.proxyPool.RunScheduledRefresh)
 			return nil
 		})
 	}
@@ -798,6 +806,15 @@ func (a *Application) Close() error {
 }
 
 func (a *Application) runPeriodicTask(ctx context.Context, interval time.Duration, name string, task func(context.Context) error) {
+	a.runProxyPoolPeriodic(ctx, name, func() time.Duration { return interval }, task)
+}
+
+// runProxyPoolPeriodic re-resolves the wait interval each cycle (for hot-updated pool config).
+func (a *Application) runProxyPoolPeriodic(ctx context.Context, name string, intervalFn func() time.Duration, task func(context.Context) error) {
+	interval := intervalFn()
+	if interval <= 0 {
+		interval = time.Minute
+	}
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
 	for {
@@ -805,6 +822,10 @@ func (a *Application) runPeriodicTask(ctx context.Context, interval time.Duratio
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+			interval = intervalFn()
+			if interval <= 0 {
+				interval = time.Minute
+			}
 			runCtx, cancel := context.WithTimeout(ctx, minDuration(interval, 5*time.Minute))
 			err := task(runCtx)
 			cancel()

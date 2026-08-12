@@ -49,14 +49,17 @@ type relationalProxyPoolBlacklist struct {
 func (relationalProxyPoolBlacklist) TableName() string { return "proxy_pool_blacklist" }
 
 type relationalProxyPoolConfig struct {
-	ID                  uint64 `gorm:"primaryKey;check:chk_proxy_pool_config_id,id = 1"`
-	BasePort            int    `gorm:"not null;default:24000"`
-	MaxLatencyMS        int    `gorm:"not null;default:3000"`
-	Concurrency         int    `gorm:"not null;default:16"`
-	ExportHost          string `gorm:"size:255;not null;default:'127.0.0.1'"`
-	ExportScheme        string `gorm:"size:16;not null;default:'http'"`
-	BlacklistTTLSeconds int    `gorm:"not null;default:86400"`
-	UpdatedAt           time.Time `gorm:"not null"`
+	ID                         uint64 `gorm:"primaryKey;check:chk_proxy_pool_config_id,id = 1"`
+	BasePort                   int    `gorm:"not null;default:24000"`
+	MaxLatencyMS               int    `gorm:"not null;default:3000"`
+	Concurrency                int    `gorm:"not null;default:16"`
+	ExportHost                 string `gorm:"size:255;not null;default:'127.0.0.1'"`
+	ExportScheme               string `gorm:"size:16;not null;default:'http'"`
+	BlacklistTTLSeconds        int    `gorm:"not null;default:86400"`
+	TestIntervalSeconds        int    `gorm:"not null;default:300"`
+	RefreshIntervalSeconds     int    `gorm:"not null;default:3600"`
+	MaxSubscriptionExportNodes int    `gorm:"not null;default:0"` // 0 = auto (all healthy)
+	UpdatedAt                  time.Time `gorm:"not null"`
 }
 
 func (relationalProxyPoolConfig) TableName() string { return "proxy_pool_config" }

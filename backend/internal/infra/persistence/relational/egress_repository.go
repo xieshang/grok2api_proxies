@@ -224,6 +224,7 @@ func (r *EgressRepository) UpdateEgressNodeLastError(ctx context.Context, id uin
 // UpdateEgressNodeProbe persists a direct proxy probe. A healthy result also
 // clears a transport-only request failure because the proxy has just been
 // verified independently; anti-bot and other request failures stay intact.
+// Consecutive probe failures are tracked in probe_failure_count for auto-delete.
 func (r *EgressRepository) UpdateEgressNodeProbe(ctx context.Context, id uint64, expectedEncryptedProxyURL string, value egress.ProbeResult) error {
 	updates := map[string]any{
 		"probe_status": value.Status, "last_probed_at": value.TestedAt.UTC(),
@@ -235,11 +236,14 @@ func (r *EgressRepository) UpdateEgressNodeProbe(ctx context.Context, id uint64,
 		"updated_at": time.Now().UTC(),
 	}
 	if value.Status == egress.ProbeStatusHealthy {
+		updates["probe_failure_count"] = 0
 		condition := "last_error = ?"
 		updates["health"] = gorm.Expr("CASE WHEN "+condition+" THEN ? ELSE health END", egress.LastErrorTransport, 1)
 		updates["failure_count"] = gorm.Expr("CASE WHEN "+condition+" THEN ? ELSE failure_count END", egress.LastErrorTransport, 0)
 		updates["cooldown_until"] = gorm.Expr("CASE WHEN "+condition+" THEN NULL ELSE cooldown_until END", egress.LastErrorTransport)
 		updates["last_error"] = gorm.Expr("CASE WHEN "+condition+" THEN ? ELSE last_error END", egress.LastErrorTransport, "")
+	} else if value.Status == egress.ProbeStatusUnhealthy {
+		updates["probe_failure_count"] = gorm.Expr("probe_failure_count + 1")
 	}
 	result := r.db.db.WithContext(ctx).Model(&egressNodeModel{}).
 		Where("id = ? AND encrypted_proxy_url = ?", id, expectedEncryptedProxyURL).
@@ -758,7 +762,8 @@ func toEgressDomain(row egressNodeModel) egress.Node {
 		ClearanceBindingFingerprint: row.ClearanceBindingFingerprint,
 		Health:                      row.Health, FailureCount: row.FailureCount, CooldownUntil: row.CooldownUntil, LastError: row.LastError,
 		ProbeStatus: egress.ProbeStatus(row.ProbeStatus), LastProbedAt: row.LastProbedAt, ProbeLatencyMS: row.ProbeLatencyMS, ExitIP: row.ExitIP, ProbeError: row.ProbeError,
-		ProbeProvider: storedProbeProvider(egress.ProbeProvider(row.ProbeProvider)),
+		ProbeFailureCount: row.ProbeFailureCount,
+		ProbeProvider:     storedProbeProvider(egress.ProbeProvider(row.ProbeProvider)),
 		IPv4Probe:     probeFamilyFromRow(row.IPv4ProbeStatus, row.IPv4LastProbedAt, row.IPv4ProbeLatencyMS, row.IPv4ExitIP, row.IPv4ProbeError),
 		IPv6Probe:     probeFamilyFromRow(row.IPv6ProbeStatus, row.IPv6LastProbedAt, row.IPv6ProbeLatencyMS, row.IPv6ExitIP, row.IPv6ProbeError),
 		CreatedAt:     row.CreatedAt, UpdatedAt: row.UpdatedAt,
@@ -782,7 +787,8 @@ func fromEgressDomain(value egress.Node) egressNodeModel {
 		ClearanceBindingFingerprint: value.ClearanceBindingFingerprint,
 		Health:                      health, FailureCount: value.FailureCount, CooldownUntil: value.CooldownUntil, LastError: value.LastError,
 		ProbeStatus: string(probeStatus), LastProbedAt: value.LastProbedAt, ProbeLatencyMS: value.ProbeLatencyMS, ExitIP: value.ExitIP, ProbeError: value.ProbeError,
-		ProbeProvider:   string(storedProbeProvider(value.ProbeProvider)),
+		ProbeFailureCount: value.ProbeFailureCount,
+		ProbeProvider:     string(storedProbeProvider(value.ProbeProvider)),
 		IPv4ProbeStatus: string(normalizedProbeStatus(value.IPv4Probe.Status)), IPv4LastProbedAt: probeTestedAt(value.IPv4Probe), IPv4ProbeLatencyMS: value.IPv4Probe.LatencyMS, IPv4ExitIP: value.IPv4Probe.ExitIP, IPv4ProbeError: value.IPv4Probe.Error,
 		IPv6ProbeStatus: string(normalizedProbeStatus(value.IPv6Probe.Status)), IPv6LastProbedAt: probeTestedAt(value.IPv6Probe), IPv6ProbeLatencyMS: value.IPv6Probe.LatencyMS, IPv6ExitIP: value.IPv6Probe.ExitIP, IPv6ProbeError: value.IPv6Probe.Error,
 		CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt,

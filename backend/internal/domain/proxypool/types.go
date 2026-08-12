@@ -58,12 +58,17 @@ type PublicPoolNode struct {
 }
 
 type PoolConfig struct {
-	BasePort     uint16
-	MaxLatencyMS int
-	Concurrency  int
-	ExportHost   string
-	ExportScheme string
-	BlacklistTTL time.Duration
+	BasePort               uint16        `json:"basePort"`
+	MaxLatencyMS           int           `json:"maxLatencyMs"`
+	Concurrency            int           `json:"concurrency"`
+	ExportHost             string        `json:"exportHost"`
+	ExportScheme           string        `json:"exportScheme"`
+	BlacklistTTL           time.Duration `json:"blacklistTtl"`
+	TestInterval           time.Duration `json:"testInterval"` // 5m default
+	RefreshInterval        time.Duration `json:"refreshInterval"` // 1h default
+	// MaxSubscriptionExportNodes controls built-in proxy pool subscription size.
+	// 0 = auto (all healthy non-blacklisted nodes).
+	MaxSubscriptionExportNodes int `json:"maxSubscriptionExportNodes"`
 }
 
 type BlacklistEntry struct {
@@ -105,8 +110,9 @@ type NodeTestResult struct {
 type JobType string
 
 const (
-	JobTestAll JobType = "test_all"
-	JobRefresh JobType = "refresh"
+	JobTestAll    JobType = "test_all"
+	JobTestFailed JobType = "test_failed"
+	JobRefresh    JobType = "refresh"
 )
 
 // JobStatus is the in-memory snapshot of a background job (test-all / refresh).

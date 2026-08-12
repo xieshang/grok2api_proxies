@@ -18,6 +18,9 @@ const (
 	maxEgressAccountCapacity         = 100000
 	maxManualProbeNodes              = 200
 	maxConcurrentProbes              = 8
+	// maxProbeFailureStreak deletes an egress node after this many consecutive
+	// automatic/manual probe failures (mirrors proxy-pool consecutive blacklist).
+	maxProbeFailureStreak = 4
 )
 
 var ErrOperationsUnavailable = errors.New("代理运营功能不可用")
@@ -323,7 +326,43 @@ func (s *Service) TestNode(ctx context.Context, id uint64) (domain.ProbeResult, 
 	// An unreachable proxy is a completed probe with an unhealthy result, not
 	// an API operation failure. Persistence and repository failures still return
 	// above so callers can distinguish them from node health.
+	if result.Status == domain.ProbeStatusUnhealthy {
+		s.maybeDeleteAfterProbeFailures(ctx, id, node)
+	}
 	return result, nil
+}
+
+// maybeDeleteAfterProbeFailures removes a node after consecutive probe failures.
+// Fixed fallback nodes are never auto-deleted.
+func (s *Service) maybeDeleteAfterProbeFailures(ctx context.Context, id uint64, before domain.Node) {
+	updated, err := s.repository.GetEgressNode(ctx, id)
+	if err != nil {
+		return
+	}
+	if updated.ProbeFailureCount < maxProbeFailureStreak {
+		return
+	}
+	if s.isFixedFallbackNode(ctx, id) {
+		return
+	}
+	_ = s.Delete(ctx, id)
+}
+
+func (s *Service) isFixedFallbackNode(ctx context.Context, id uint64) bool {
+	operations, err := s.operationsRepository()
+	if err != nil {
+		return false
+	}
+	config, err := operations.GetEgressOperationsConfig(ctx)
+	if err != nil {
+		return false
+	}
+	for _, fallback := range config.Fallbacks {
+		if fallback.Mode == domain.FallbackModeFixed && fallback.NodeID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) TestNodes(ctx context.Context, ids []uint64) (ProbeBatchResult, error) {

@@ -96,16 +96,21 @@ func (s *Service) applyProbeResult(ctx context.Context, row *relationalProxyPool
 	row.LastTestAt = &now
 	row.Healthy = pr.Healthy
 
-	if !pr.Healthy && failStreak >= maxFailStreak {
-		reason := "auto: consecutive test failures x4"
-		_ = s.AddBlacklist(ctx, row.NodeKey, reason, s.Config().BlacklistTTL)
-		// Remove from pool so it no longer appears in subscription export.
-		if delErr := s.db.WithContext(ctx).Where("id = ?", row.ID).Delete(&relationalProxyPoolNode{}).Error; delErr != nil {
-			return parseHistoryJSON(newHistory), false, delErr
+		if !pr.Healthy && failStreak >= maxFailStreak {
+			reason := "auto: consecutive test failures x4"
+			_ = s.AddBlacklist(ctx, row.NodeKey, reason, s.Config().BlacklistTTL)
+			// Remove from pool so it no longer appears in subscription export.
+			if delErr := s.db.WithContext(ctx).Where("id = ?", row.ID).Delete(&relationalProxyPoolNode{}).Error; delErr != nil {
+				return parseHistoryJSON(newHistory), false, delErr
+			}
+			// After removal, ensure ports remain continuous starting from BasePort.
+			_, rebalanceErr := s.rebalancePreferredPorts(ctx)
+			if rebalanceErr != nil {
+				slog.Warn("proxy_pool_rebalance_after_blacklist_failed", "error", rebalanceErr)
+			}
+			_ = s.RestartListeners(ctx)
+			return parseHistoryJSON(newHistory), true, nil
 		}
-		_ = s.RestartListeners(ctx)
-		return parseHistoryJSON(newHistory), true, nil
-	}
 	return parseHistoryJSON(newHistory), false, nil
 }
 
@@ -165,14 +170,30 @@ func (s *Service) TestNode(ctx context.Context, id uint64) (domain.NodeTestResul
 	}, nil
 }
 
+// testNodeFilter selects which pool nodes a batch speed-test covers.
+type testNodeFilter int
+
+const (
+	testFilterAll testNodeFilter = iota
+	testFilterHealthy
+	testFilterUnhealthy
+)
+
 func (s *Service) TestAllNodes(ctx context.Context) (domain.TestResult, error) {
-	return s.testAllNodes(ctx, "")
+	return s.testNodes(ctx, "", testFilterHealthy)
 }
 
-func (s *Service) testAllNodes(ctx context.Context, jobID string) (domain.TestResult, error) {
+func (s *Service) testNodes(ctx context.Context, jobID string, filter testNodeFilter) (domain.TestResult, error) {
 	var res domain.TestResult
 	var rows []relationalProxyPoolNode
-	if err := s.db.WithContext(ctx).Where("blacklisted = ?", false).Order("port ASC, id ASC").Find(&rows).Error; err != nil {
+	q := s.db.WithContext(ctx).Where("blacklisted = ?", false)
+	switch filter {
+	case testFilterHealthy:
+		q = q.Where("healthy = ?", true)
+	case testFilterUnhealthy:
+		q = q.Where("healthy = ?", false)
+	}
+	if err := q.Order("port ASC, id ASC").Find(&rows).Error; err != nil {
 		return res, err
 	}
 	if len(rows) == 0 {
@@ -321,23 +342,23 @@ func preferredFrontNeedsRebalance(rows []relationalProxyPoolNode, slots, maxLate
 }
 
 // rebalancePreferredPorts rewrites dedicated local ports so the most stable nodes
-// occupy the lowest ports (front window) when the pool exceeds preferredPoolSlots.
+// occupy the lowest ports (front window) when the pool exceeds preferredPoolSlots,
+// and always compacts any port gaps after removals.
 func (s *Service) rebalancePreferredPorts(ctx context.Context) (bool, error) {
 	var rows []relationalProxyPoolNode
 	if err := s.db.WithContext(ctx).Where("blacklisted = ?", false).Order("port ASC, id ASC").Find(&rows).Error; err != nil {
 		return false, err
 	}
-	if len(rows) <= preferredPoolSlots {
+	if len(rows) == 0 {
 		return false, nil
 	}
 	maxLatencyMS := s.Config().MaxLatencyMS
 	if maxLatencyMS <= 0 {
 		maxLatencyMS = 3000
 	}
-	if !preferredFrontNeedsRebalance(rows, preferredPoolSlots, maxLatencyMS) {
-		return false, nil
-	}
 
+	// Prefer stability ranking only when the pool is large enough for a front window;
+	// otherwise just keep current relative order while compacting gaps.
 	type ranked struct {
 		row   relationalProxyPoolNode
 		score int
@@ -346,20 +367,42 @@ func (s *Service) rebalancePreferredPorts(ctx context.Context) (bool, error) {
 	for i, row := range rows {
 		ordered[i] = ranked{row: row, score: nodePreferenceScore(row, maxLatencyMS)}
 	}
-	sort.SliceStable(ordered, func(i, j int) bool {
-		if ordered[i].score != ordered[j].score {
-			return ordered[i].score > ordered[j].score
-		}
-		if ordered[i].row.Port != ordered[j].row.Port {
-			return ordered[i].row.Port < ordered[j].row.Port
-		}
-		return ordered[i].row.ID < ordered[j].row.ID
-	})
+	if len(rows) > preferredPoolSlots && preferredFrontNeedsRebalance(rows, preferredPoolSlots, maxLatencyMS) {
+		sort.SliceStable(ordered, func(i, j int) bool {
+			if ordered[i].score != ordered[j].score {
+				return ordered[i].score > ordered[j].score
+			}
+			if ordered[i].row.Port != ordered[j].row.Port {
+				return ordered[i].row.Port < ordered[j].row.Port
+			}
+			return ordered[i].row.ID < ordered[j].row.ID
+		})
+	} else {
+		// Keep relative port order; only compact gaps after deletions.
+		sort.SliceStable(ordered, func(i, j int) bool {
+			if ordered[i].row.Port != ordered[j].row.Port {
+				return ordered[i].row.Port < ordered[j].row.Port
+			}
+			return ordered[i].row.ID < ordered[j].row.ID
+		})
+	}
 
 	basePort := int(s.Config().BasePort)
 	if basePort <= 0 {
 		basePort = 24000
 	}
+	// Skip rewrite when ports are already continuous from BasePort in the same order.
+	needsRewrite := false
+	for i, item := range ordered {
+		if item.row.Port != basePort+i {
+			needsRewrite = true
+			break
+		}
+	}
+	if !needsRewrite {
+		return false, nil
+	}
+
 	now := nowUTC()
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Phase 1: move every row onto a unique temporary port so the unique index
@@ -370,7 +413,7 @@ func (s *Service) rebalancePreferredPorts(ctx context.Context) (bool, error) {
 				return err
 			}
 		}
-		// Phase 2: most stable → lowest ports (front); unstable → back.
+		// Phase 2: continuous ports from BasePort (no gaps after blacklist/delete).
 		for i, item := range ordered {
 			port := basePort + i
 			if err := tx.Model(&relationalProxyPoolNode{}).Where("id = ?", item.row.ID).Updates(map[string]any{
@@ -388,10 +431,34 @@ func (s *Service) rebalancePreferredPorts(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// StartTestAllNodes starts an async test-all job. Returns job id or error if busy.
-func (s *Service) StartTestAllNodes(ctx context.Context) (string, error) {
+func (s *Service) countTestableNodes(ctx context.Context, filter testNodeFilter) (int64, error) {
+	q := s.db.WithContext(ctx).Model(&relationalProxyPoolNode{}).Where("blacklisted = ?", false)
+	switch filter {
+	case testFilterHealthy:
+		q = q.Where("healthy = ?", true)
+	case testFilterUnhealthy:
+		q = q.Where("healthy = ?", false)
+	}
 	var count int64
-	if err := s.db.WithContext(ctx).Model(&relationalProxyPoolNode{}).Where("blacklisted = ?", false).Count(&count).Error; err != nil {
+	if err := q.Count(&count).Error; err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// StartTestAllNodes starts an async job that retests every healthy (valid) pool node.
+func (s *Service) StartTestAllNodes(ctx context.Context) (string, error) {
+	return s.startTestJob(ctx, domain.JobTestAll, testFilterHealthy)
+}
+
+// StartTestFailedNodes starts an async job that retests every unhealthy pool node.
+func (s *Service) StartTestFailedNodes(ctx context.Context) (string, error) {
+	return s.startTestJob(ctx, domain.JobTestFailed, testFilterUnhealthy)
+}
+
+func (s *Service) startTestJob(ctx context.Context, jobType domain.JobType, filter testNodeFilter) (string, error) {
+	count, err := s.countTestableNodes(ctx, filter)
+	if err != nil {
 		return "", err
 	}
 	cfg := s.Config()
@@ -399,13 +466,13 @@ func (s *Service) StartTestAllNodes(ctx context.Context) (string, error) {
 	if concurrency < 1 {
 		concurrency = defaultConcurrency
 	}
-	id, err := s.startJob(domain.JobTestAll, int(count), concurrency)
+	id, err := s.startJob(jobType, int(count), concurrency)
 	if err != nil {
 		return "", err
 	}
 	go func() {
 		bg := context.Background()
-		_, runErr := s.testAllNodes(bg, id)
+		_, runErr := s.testNodes(bg, id, filter)
 		s.finishJob(id, runErr)
 	}()
 	return id, nil
@@ -423,14 +490,13 @@ func (s *Service) RunScheduledTests(ctx context.Context) error {
 	if concurrency < 1 {
 		concurrency = defaultConcurrency
 	}
-	var count int64
-	_ = s.db.WithContext(ctx).Model(&relationalProxyPoolNode{}).Where("blacklisted = ?", false).Count(&count).Error
+	count, _ := s.countTestableNodes(ctx, testFilterAll)
 	id, err := s.startJob(domain.JobTestAll, int(count), concurrency)
 	if err != nil {
 		slog.Info("proxy_pool_scheduled_test_skipped", "reason", err.Error())
 		return nil
 	}
-	result, runErr := s.testAllNodes(ctx, id)
+	result, runErr := s.testNodes(ctx, id, testFilterAll)
 	s.finishJob(id, runErr)
 	if runErr != nil {
 		return runErr
