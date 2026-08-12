@@ -99,7 +99,8 @@ func (s *Service) LoadConfig(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) persistConfig(cfg domain.PoolConfig) error {
+func (s *Service) UpdatePoolConfig(ctx context.Context, cfg domain.PoolConfig) error {
+	cfg = normalizePoolConfig(cfg)
 	row := relationalProxyPoolConfig{
 		ID:                  1,
 		BasePort:            int(cfg.BasePort),
@@ -110,7 +111,29 @@ func (s *Service) persistConfig(cfg domain.PoolConfig) error {
 		BlacklistTTLSeconds: int(cfg.BlacklistTTL.Seconds()),
 		UpdatedAt:           time.Now().UTC(),
 	}
-	return s.db.Save(&row).Error
+	return s.db.WithContext(ctx).Save(&row).Error
+}
+
+func normalizePoolConfig(cfg domain.PoolConfig) domain.PoolConfig {
+	if cfg.BasePort <= 0 {
+		cfg.BasePort = 24000
+	}
+	if cfg.MaxLatencyMS <= 0 {
+		cfg.MaxLatencyMS = 3000
+	}
+	if cfg.Concurrency < 1 {
+		cfg.Concurrency = 16
+	}
+	if cfg.ExportHost == "" {
+		cfg.ExportHost = "127.0.0.1"
+	}
+	if cfg.ExportScheme == "" {
+		cfg.ExportScheme = "http"
+	}
+	if cfg.BlacklistTTL <= 0 {
+		cfg.BlacklistTTL = 24 * time.Hour
+	}
+	return cfg
 }
 
 func (s *Service) GenerateSubscription(ctx context.Context) (string, error) {
@@ -244,6 +267,48 @@ func (s *Service) CreateSource(ctx context.Context, name, rawURL string, enabled
 	if err := s.db.WithContext(ctx).Create(&row).Error; err != nil {
 		return domain.PoolSource{}, err
 	}
+	return toPoolSource(row, s.cipher), nil
+}
+
+// UpdateSource updates name/enabled/interval. Empty rawURL keeps the existing subscription URL.
+func (s *Service) UpdateSource(ctx context.Context, id uint64, name, rawURL string, enabled bool, refreshInterval int) (domain.PoolSource, error) {
+	name = strings.TrimSpace(name)
+	rawURL = strings.TrimSpace(rawURL)
+	if id == 0 {
+		return domain.PoolSource{}, fmt.Errorf("订阅源 ID 无效")
+	}
+	if name == "" {
+		return domain.PoolSource{}, fmt.Errorf("名称不能为空")
+	}
+	if refreshInterval < 60 {
+		refreshInterval = 3600
+	}
+	var row relationalProxyPoolSource
+	if err := s.db.WithContext(ctx).First(&row, id).Error; err != nil {
+		return domain.PoolSource{}, err
+	}
+	now := time.Now().UTC()
+	updates := map[string]any{
+		"name":             name,
+		"enabled":          enabled,
+		"refresh_interval": refreshInterval,
+		"updated_at":       now,
+	}
+	if rawURL != "" {
+		enc, err := s.cipher.Encrypt(rawURL)
+		if err != nil {
+			return domain.PoolSource{}, err
+		}
+		updates["encrypted_url"] = enc
+		row.EncryptedURL = enc
+	}
+	if err := s.db.WithContext(ctx).Model(&relationalProxyPoolSource{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+		return domain.PoolSource{}, err
+	}
+	row.Name = name
+	row.Enabled = enabled
+	row.RefreshInterval = refreshInterval
+	row.UpdatedAt = now
 	return toPoolSource(row, s.cipher), nil
 }
 

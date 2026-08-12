@@ -70,6 +70,40 @@ func RegisterHTTP(router *gin.RouterGroup, service *Service) {
 		})
 	})
 
+	router.PUT("/proxy-pool/sources/:id", func(c *gin.Context) {
+		id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+		if err != nil || id == 0 {
+			response.Error(c, http.StatusBadRequest, "invalid_id", "invalid id")
+			return
+		}
+		var req struct {
+			Name            string `json:"name"`
+			URL             string `json:"url"`
+			Enabled         bool   `json:"enabled"`
+			RefreshInterval int    `json:"refreshInterval"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid_body", "invalid body")
+			return
+		}
+		value, err := service.UpdateSource(c.Request.Context(), id, req.Name, req.URL, req.Enabled, req.RefreshInterval)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "proxy_pool_update_failed", err.Error())
+			return
+		}
+		response.Success(c, http.StatusOK, gin.H{
+			"id":              strconv.FormatUint(value.ID, 10),
+			"name":            value.Name,
+			"urlConfigured":   value.URLConfigured,
+			"enabled":         value.Enabled,
+			"refreshInterval": value.RefreshInterval,
+			"lastSyncError":   value.LastSyncError,
+			"lastSyncedAt":    value.LastSyncedAt,
+			"createdAt":       value.CreatedAt,
+			"updatedAt":       value.UpdatedAt,
+		})
+	})
+
 	router.DELETE("/proxy-pool/sources/:id", func(c *gin.Context) {
 		id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 		if err != nil || id == 0 {
@@ -261,13 +295,49 @@ func RegisterHTTP(router *gin.RouterGroup, service *Service) {
 	router.GET("/proxy-pool/config", func(c *gin.Context) {
 		cfg := service.Config()
 		response.Success(c, http.StatusOK, gin.H{
-			"basePort":            cfg.BasePort,
-			"maxLatencyMs":        cfg.MaxLatencyMS,
-			"concurrency":         cfg.Concurrency,
-			"exportHost":          cfg.ExportHost,
-			"exportScheme":        cfg.ExportScheme,
-			"blacklistTtlSeconds": int(cfg.BlacklistTTL.Seconds()),
+			"basePort":      cfg.BasePort,
+			"maxLatencyMs":  cfg.MaxLatencyMS,
+			"concurrency":   cfg.Concurrency,
+			"exportHost":    cfg.ExportHost,
+			"exportScheme":  cfg.ExportScheme,
+			"blacklistTtl":  int(cfg.BlacklistTTL.Seconds()),
 		})
+	})
+
+	router.PUT("/proxy-pool/config", func(c *gin.Context) {
+		var req struct {
+			BasePort      uint16 `json:"basePort"`
+			MaxLatencyMS  int    `json:"maxLatencyMs"`
+			Concurrency   int    `json:"concurrency"`
+			ExportHost    string `json:"exportHost"`
+			ExportScheme  string `json:"exportScheme"`
+			BlacklistTTL  int    `json:"blacklistTtl"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid_body", "invalid body")
+			return
+		}
+		cfg := domain.PoolConfig{
+			BasePort:     req.BasePort,
+			MaxLatencyMS: req.MaxLatencyMS,
+			Concurrency:  req.Concurrency,
+			ExportHost:   req.ExportHost,
+			ExportScheme: req.ExportScheme,
+			BlacklistTTL: time.Duration(req.BlacklistTTL) * time.Second,
+		}
+		if err := service.UpdatePoolConfig(c.Request.Context(), cfg); err != nil {
+			response.Error(c, http.StatusBadRequest, "proxy_pool_config_failed", err.Error())
+			return
+		}
+		response.Success(c, http.StatusOK, gin.H{
+			"basePort":      cfg.BasePort,
+			"maxLatencyMs":  cfg.MaxLatencyMS,
+			"concurrency":   cfg.Concurrency,
+			"exportHost":    cfg.ExportHost,
+			"exportScheme":  cfg.ExportScheme,
+			"blacklistTtl":  int(cfg.BlacklistTTL.Seconds()),
+		})
+	})
 	})
 
 }

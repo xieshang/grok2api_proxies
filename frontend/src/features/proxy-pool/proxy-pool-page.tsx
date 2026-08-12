@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, Network, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Activity, Network, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -25,7 +25,10 @@ import {
   removeBlacklist,
   testAllNodes,
   testNode,
+  updatePoolConfig,
+  updateSource,
   type NodeTestResultDTO,
+  type ProxyPoolConfigDTO,
   type ProxyPoolJobDTO,
   type ProxyPoolNodeDTO,
   type ProxyPoolSourceDTO,
@@ -85,7 +88,17 @@ export function ProxyPoolPage() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [sourceOpen, setSourceOpen] = useState(false);
+  const [editingSourceId, setEditingSourceId] = useState<string | null>(null);
   const [sourceForm, setSourceForm] = useState({ name: "", url: "", enabled: true, refreshInterval: 3600 });
+  const [configOpen, setConfigOpen] = useState(false);
+  const [configForm, setConfigForm] = useState<ProxyPoolConfigDTO>({
+    basePort: 24000,
+    maxLatencyMs: 3000,
+    concurrency: 16,
+    exportHost: "127.0.0.1",
+    exportScheme: "http",
+    blacklistTtlSeconds: 86400,
+  });
   const [blacklistKey, setBlacklistKey] = useState("");
   const [blacklistReason, setBlacklistReason] = useState("manual");
   const [blacklistPage, setBlacklistPage] = useState(1);
@@ -117,6 +130,21 @@ export function ProxyPoolPage() {
     refetchInterval: 15_000,
   });
   const configQuery = useQuery({ queryKey: ["proxy-pool-config"], queryFn: getConfig });
+
+  useEffect(() => {
+    const data = configQuery.data;
+    if (!data) {
+      return;
+    }
+    setConfigForm({
+      basePort: data.basePort ?? 24000,
+      maxLatencyMs: data.maxLatencyMs ?? 3000,
+      concurrency: data.concurrency ?? 16,
+      exportHost: data.exportHost ?? "127.0.0.1",
+      exportScheme: data.exportScheme ?? "http",
+      blacklistTtlSeconds: data.blacklistTtlSeconds ?? 86400,
+    });
+  }, [configQuery.data]);
 
   function invalidate() {
     void queryClient.invalidateQueries({ queryKey: ["proxy-pool-sources"] });
@@ -210,13 +238,49 @@ export function ProxyPoolPage() {
     [queryClient],
   );
 
-  const createMutation = useMutation({
-    mutationFn: () => createSource(sourceForm),
+  function resetSourceForm() {
+    setEditingSourceId(null);
+    setSourceForm({ name: "", url: "", enabled: true, refreshInterval: 3600 });
+  }
+
+  function openCreateSource() {
+    resetSourceForm();
+    setSourceOpen(true);
+  }
+
+  function openEditSource(source: ProxyPoolSourceDTO) {
+    setEditingSourceId(source.id);
+    setSourceForm({
+      name: source.name,
+      url: "",
+      enabled: source.enabled,
+      refreshInterval: source.refreshInterval || 3600,
+    });
+    setSourceOpen(true);
+  }
+
+  const saveSourceMutation = useMutation({
+    mutationFn: () => {
+      if (editingSourceId) {
+        return updateSource(editingSourceId, sourceForm);
+      }
+      return createSource(sourceForm);
+    },
     onSuccess: () => {
       setSourceOpen(false);
-      setSourceForm({ name: "", url: "", enabled: true, refreshInterval: 3600 });
+      resetSourceForm();
       invalidate();
       toast.success(t("proxyPool.sourceSaved"));
+    },
+    onError: (error: Error) => toast.error(error.message || t("proxyPool.operationFailed")),
+  });
+
+  const saveConfigMutation = useMutation({
+    mutationFn: () => updatePoolConfig(configForm),
+    onSuccess: () => {
+      setConfigOpen(false);
+      invalidate();
+      toast.success(t("proxyPool.configSaved"));
     },
     onError: (error: Error) => toast.error(error.message || t("proxyPool.operationFailed")),
   });
@@ -312,7 +376,11 @@ export function ProxyPoolPage() {
         description={t("proxyPool.description")}
         actions={
           <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" variant="secondary" onClick={() => setSourceOpen(true)}>
+            <Button type="button" size="sm" variant="outline" onClick={() => setConfigOpen(true)}>
+              <Pencil className="size-4" />
+              {t("proxyPool.editConfig")}
+            </Button>
+            <Button type="button" size="sm" variant="secondary" onClick={openCreateSource}>
               <Plus className="size-4" />
               {t("proxyPool.addSource")}
             </Button>
@@ -380,7 +448,7 @@ export function ProxyPoolPage() {
                 <TableHead>{t("proxyPool.enabled")}</TableHead>
                 <TableHead>{t("proxyPool.refreshInterval")}</TableHead>
                 <TableHead>{t("proxyPool.lastError")}</TableHead>
-                <TableHead className="w-[80px]" />
+                <TableHead className="w-[120px]" />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -399,7 +467,10 @@ export function ProxyPoolPage() {
                     </TableCell>
                     <TableCell>{source.refreshInterval}s</TableCell>
                     <TableCell className="max-w-[280px] truncate text-xs text-muted-foreground">{source.lastSyncError || "-"}</TableCell>
-                    <TableCell>
+                    <TableCell className="whitespace-nowrap text-right">
+                      <Button type="button" size="icon" variant="ghost" onClick={() => openEditSource(source)}>
+                        <Pencil className="size-4" />
+                      </Button>
                       <Button type="button" size="icon" variant="ghost" onClick={() => deleteMutation.mutate(source.id)}>
                         <Trash2 className="size-4" />
                       </Button>
@@ -596,10 +667,94 @@ export function ProxyPoolPage() {
         ) : null}
       </section>
 
-      <Dialog open={sourceOpen} onOpenChange={setSourceOpen}>
+      <Dialog open={configOpen} onOpenChange={setConfigOpen}>
+        <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{t("proxyPool.editConfig")}</DialogTitle>
+              <DialogDescription>{t("proxyPool.editConfigHelp")}</DialogDescription>
+            </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <Label>{t("proxyPool.basePort")}</Label>
+              <Input
+                type="number"
+                min={1024}
+                max={65000}
+                value={configForm.basePort}
+                onChange={(e) => setConfigForm({ ...configForm, basePort: Number(e.target.value) || 24000 })}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t("proxyPool.maxLatency")}</Label>
+              <Input
+                type="number"
+                min={100}
+                max={60000}
+                value={configForm.maxLatencyMs}
+                onChange={(e) => setConfigForm({ ...configForm, maxLatencyMs: Number(e.target.value) || 3000 })}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t("proxyPool.concurrency")}</Label>
+              <Input
+                type="number"
+                min={1}
+                max={256}
+                value={configForm.concurrency}
+                onChange={(e) => setConfigForm({ ...configForm, concurrency: Number(e.target.value) || 16 })}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t("proxyPool.export")}</Label>
+              <div className="flex gap-2">
+                <Input
+                  value={configForm.exportScheme}
+                  onChange={(e) => setConfigForm({ ...configForm, exportScheme: e.target.value || "http" })}
+                  className="w-24"
+                  placeholder="http"
+                />
+                <Input
+                  value={configForm.exportHost}
+                  onChange={(e) => setConfigForm({ ...configForm, exportHost: e.target.value || "127.0.0.1" })}
+                  placeholder="127.0.0.1"
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t("proxyPool.blacklistTtl")}</Label>
+              <Input
+                type="number"
+                min={60}
+                max={604800}
+                value={configForm.blacklistTtlSeconds}
+                onChange={(e) => setConfigForm({ ...configForm, blacklistTtlSeconds: Number(e.target.value) || 86400 })}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="secondary" onClick={() => setConfigOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button type="button" disabled={saveConfigMutation.isPending} onClick={() => saveConfigMutation.mutate()}>
+              {saveConfigMutation.isPending ? <Spinner className="size-4" /> : null}
+              {t("common.save")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={sourceOpen}
+        onOpenChange={(open) => {
+          setSourceOpen(open);
+          if (!open) {
+            resetSourceForm();
+          }
+        }}
+      >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{t("proxyPool.addSource")}</DialogTitle>
+            <DialogTitle>{editingSourceId ? t("proxyPool.editSource") : t("proxyPool.addSource")}</DialogTitle>
             <DialogDescription>{t("proxyPool.addSourceHelp")}</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
@@ -614,7 +769,7 @@ export function ProxyPoolPage() {
                 autoComplete="new-password"
                 value={sourceForm.url}
                 onChange={(e) => setSourceForm({ ...sourceForm, url: e.target.value })}
-                placeholder="https://..."
+                placeholder={editingSourceId ? t("proxyPool.keepConfigured") : "https://..."}
               />
             </div>
             <div className="space-y-1.5">
@@ -633,15 +788,26 @@ export function ProxyPoolPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button type="button" variant="secondary" onClick={() => setSourceOpen(false)}>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setSourceOpen(false);
+                resetSourceForm();
+              }}
+            >
               {t("common.cancel")}
             </Button>
             <Button
               type="button"
-              disabled={!sourceForm.name.trim() || !sourceForm.url.trim() || createMutation.isPending}
-              onClick={() => createMutation.mutate()}
+              disabled={
+                !sourceForm.name.trim() ||
+                (!editingSourceId && !sourceForm.url.trim()) ||
+                saveSourceMutation.isPending
+              }
+              onClick={() => saveSourceMutation.mutate()}
             >
-              {createMutation.isPending ? <Spinner className="size-4" /> : null}
+              {saveSourceMutation.isPending ? <Spinner className="size-4" /> : null}
               {t("common.save")}
             </Button>
           </DialogFooter>

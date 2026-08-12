@@ -112,6 +112,13 @@ export function createSource(input: { name: string; url: string; enabled: boolea
   return apiRequest("/api/admin/v1/proxy-pool/sources", { method: "POST", body: input }, (data) => data as ProxyPoolSourceDTO);
 }
 
+export function updateSource(
+  id: string,
+  input: { name: string; url: string; enabled: boolean; refreshInterval: number },
+): Promise<ProxyPoolSourceDTO> {
+  return apiRequest(`/api/admin/v1/proxy-pool/sources/${id}`, { method: "PUT", body: input }, (data) => data as ProxyPoolSourceDTO);
+}
+
 export function deleteSource(id: string): Promise<void> {
   return apiRequest(`/api/admin/v1/proxy-pool/sources/${id}`, { method: "DELETE" }, () => undefined);
 }
@@ -165,6 +172,6 @@ export function removeBlacklist(key: string): Promise<void> {
   return apiRequest(`/api/admin/v1/proxy-pool/blacklist/${encodeURIComponent(key)}`, { method: "DELETE" }, () => undefined);
 }
 
-export function getConfig(): Promise<ProxyPoolConfigDTO> {
-  return apiRequest("/api/admin/v1/proxy-pool/config", {}, (data) => data as ProxyPoolConfigDTO);
+export function updatePoolConfig(input: Partial<ProxyPoolConfigDTO>): Promise<ProxyPoolConfigDTO> {
+  return apiRequest("/api/admin/v1/proxy-pool/config", { method: "PUT", body: input }, (data) => data as ProxyPoolConfigDTO);
 }
