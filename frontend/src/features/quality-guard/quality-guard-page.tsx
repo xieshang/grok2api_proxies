@@ -15,14 +15,18 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { listModels } from "@/entities/model/model-api";
 import { getQualityGuardStatus, resetQualityGuardNodes, runQualityTest, updateQualityGuardPolicy, type QualityGuardEvent, type QualityGuardNodeState, type QualityGuardPolicy, type QualityGuardStatistics, type QualityGuardStatus, type QualityTestResult } from "@/features/quality-guard/quality-guard-api";
 import { createEgressNode, deleteEgressNodes, listAllEgressNodes, updateEgressNode, updateEgressNodesEnabled, type EgressNodeDTO, type EgressNodeInput } from "@/features/settings/settings-api";
 import { ErrorState } from "@/shared/components/data-state";
 import { PageHeader } from "@/shared/components/page-header";
+import { SortableTableHead } from "@/shared/components/sortable-table-head";
 import { cn } from "@/shared/lib/cn";
+import { nextTableSort, type SortOrder, type TableSort } from "@/shared/lib/table-sort";
 
 const NODE_ACTION_TOAST_ID = "quality-guard-node-action";
 
@@ -37,6 +41,7 @@ export function QualityGuardPage() {
   const [resettingNodes, setResettingNodes] = useState<EgressNodeDTO[]>([]);
   const [selectedNodeIDs, setSelectedNodeIDs] = useState<Set<string>>(() => new Set());
   const [statusFilter, setStatusFilter] = useState<"all" | "healthy" | "soft" | "hard" | "quarantined" | "disabled">("all");
+  const [sort, setSort] = useState<TableSort>({ field: "last_output_tps", order: "desc" });
   const [autoAbnormalAction, setAutoAbnormalAction] = useState<"none" | "disable" | "delete">("none");
   const statusQuery = useQuery({
     queryKey: ["quality-guard"],
@@ -63,6 +68,7 @@ export function QualityGuardPage() {
       }
       const policy: QualityGuardPolicy = {
         mode: status.config.mode,
+        model: status.config.model ?? "grok-4.5",
         activeIntervalSeconds: status.config.active_interval_seconds,
         passivePollSeconds: status.config.passive_poll_seconds,
         softTPS: status.config.soft_tps,
@@ -227,6 +233,29 @@ export function QualityGuardPage() {
     else next.delete(node.id);
     return next;
   });
+  const sortedNodes = [...filteredNodes].sort((left, right) => {
+    const leftState = guardedNodes[left.id] ?? manualResults[left.id];
+    const rightState = guardedNodes[right.id] ?? manualResults[right.id];
+    const direction = sort.order === "asc" ? 1 : -1;
+    const compareNumber = (leftValue?: number, rightValue?: number) => {
+      const leftMissing = leftValue == null;
+      const rightMissing = rightValue == null;
+      if (leftMissing && rightMissing) return 0;
+      if (leftMissing) return 1;
+      if (rightMissing) return -1;
+      return (leftValue - rightValue) * direction;
+    };
+    if (sort.field === "name") return left.name.localeCompare(right.name, undefined, { numeric: true }) * direction;
+    if (sort.field === "assignedAccountCount") return (left.assignedAccountCount - right.assignedAccountCount) * direction;
+    if (sort.field === "last_output_tps") return compareNumber(leftState?.last_output_tps, rightState?.last_output_tps);
+    if (sort.field === "last_first_token_ms") return compareNumber(leftState?.last_first_token_ms, rightState?.last_first_token_ms);
+    if (sort.field === "last_observed_at") return compareNumber(leftState?.last_observed_at, rightState?.last_observed_at);
+    if (sort.field === "last_output_tokens") return compareNumber(leftState?.last_output_tokens, rightState?.last_output_tokens);
+    return 0;
+  });
+  function changeSort(field: string, initialOrder: SortOrder): void {
+    setSort((current) => nextTableSort(current, field, initialOrder));
+  }
 
   return (
     <div className="space-y-6">
@@ -332,17 +361,21 @@ export function QualityGuardPage() {
               </div>
             </div>
             <div className="overflow-x-auto">
-              <Table className="min-w-[1040px]">
-                <TableHeader><TableRow>
-                  <TableHead className="w-10 px-3"><Checkbox checked={allNodesSelected ? true : selectedNodes.length > 0 ? "indeterminate" : false} disabled={selectableNodes.length === 0} onCheckedChange={(checked) => toggleAllNodes(checked === true)} aria-label={t("common.selectPage")} /></TableHead>
-                  <TableHead>{t("qualityGuard.node")}</TableHead><TableHead>{t("qualityGuard.state")}</TableHead><TableHead className="text-right">{t("settings.egress.accounts")}</TableHead>
-                  <TableHead className="text-right">{t("qualityGuard.outputTPS")}</TableHead><TableHead className="text-right">{t("qualityGuard.firstToken")}</TableHead>
-                  <TableHead>{t("qualityGuard.source")}</TableHead><TableHead>{t("qualityGuard.strikes")}</TableHead>
-                  <TableHead>{t("qualityGuard.lastObserved")}</TableHead><TableHead className="w-48 text-right">{t("common.actions")}</TableHead>
-                </TableRow></TableHeader>
-                <TableBody>
-                  {filteredNodes.map((node) => <NodeRow key={node.id} node={node} protectedNode={protectedNodeIDs.has(node.id)} selected={selectedNodeIDs.has(node.id)} onSelect={(checked) => toggleSelectedNode(node, checked)} state={manualResults[node.id] ?? guardedNodes[node.id]} locale={i18n.language} status={status} testMutation={testMutation} toggleMutation={toggleNodeMutation} onEdit={openEditNode} onDelete={(value) => setDeletingNodes([value])} />)}
-                </TableBody>
+               <Table className="min-w-[1040px]">
+                 <TableHeader><TableRow>
+                    <TableHead className="w-10 px-3"><Checkbox checked={allNodesSelected ? true : selectedNodes.length > 0 ? "indeterminate" : false} disabled={selectableNodes.length === 0} onCheckedChange={(checked) => toggleAllNodes(checked === true)} aria-label={t("common.selectPage")} /></TableHead>
+                    <SortableTableHead field="name" sortBy={sort.field} sortOrder={sort.order} onSort={changeSort}>{t("qualityGuard.node")}</SortableTableHead>
+                    <TableHead>{t("qualityGuard.state")}</TableHead>
+                    <TableHead className="text-right">{t("settings.egress.accounts")}</TableHead>
+                    <SortableTableHead field="last_output_tps" sortBy={sort.field} sortOrder={sort.order} align="right" onSort={changeSort}>{t("qualityGuard.outputTPS")}</SortableTableHead>
+                    <SortableTableHead field="last_first_token_ms" sortBy={sort.field} sortOrder={sort.order} align="right" onSort={changeSort}>{t("qualityGuard.firstToken")}</SortableTableHead>
+                   <TableHead>{t("qualityGuard.source")}</TableHead><TableHead>{t("qualityGuard.strikes")}</TableHead>
+                   <SortableTableHead field="last_observed_at" sortBy={sort.field} sortOrder={sort.order} align="right" onSort={changeSort}>{t("qualityGuard.lastObserved")}</SortableTableHead>
+                   <TableHead className="w-48 text-right">{t("common.actions")}</TableHead>
+                 </TableRow></TableHeader>
+                 <TableBody>
+                   {sortedNodes.map((node) => <NodeRow key={node.id} node={node} protectedNode={protectedNodeIDs.has(node.id)} selected={selectedNodeIDs.has(node.id)} onSelect={(checked) => toggleSelectedNode(node, checked)} state={manualResults[node.id] ?? guardedNodes[node.id]} locale={i18n.language} status={status} testMutation={testMutation} toggleMutation={toggleNodeMutation} onEdit={openEditNode} onDelete={(value) => setDeletingNodes([value])} />)}
+                 </TableBody>
               </Table>
             </div>
           </section>
@@ -553,6 +586,7 @@ function Policy({ status, onEdit }: { status: QualityGuardStatus; onEdit: () => 
     [t("qualityGuard.passiveInterval"), formatDuration(config.passive_poll_seconds)],
     [t("qualityGuard.quarantineDuration"), formatDuration(config.quarantine_seconds)],
     [t("qualityGuard.minimumNodes"), String(config.min_healthy_nodes)],
+    [t("qualityGuard.model"), config.model],
   ];
   return <section className="rounded-lg bg-card p-4 sm:p-5" aria-labelledby="guard-policy-title">
     <div className="flex items-center justify-between gap-3">
@@ -565,6 +599,7 @@ function Policy({ status, onEdit }: { status: QualityGuardStatus; onEdit: () => 
 
 const policySchema = z.object({
   mode: z.enum(["active", "passive", "hybrid"]),
+  model: z.string().min(1, "模型名称不能为空"),
   activeIntervalSeconds: z.number().int().min(60).max(86400),
   passivePollSeconds: z.number().int().min(1).max(300),
   softTPS: z.number().min(1).max(10000),
@@ -577,7 +612,7 @@ const policySchema = z.object({
 }).refine((value) => value.softTPS < value.hardTPS, { path: ["hardTPS"], message: "softThresholdMustBeLower" });
 
 const DEFAULT_POLICY: QualityGuardPolicy = {
-  mode: "hybrid", activeIntervalSeconds: 1800, passivePollSeconds: 5,
+  mode: "hybrid", model: "grok-4.5", activeIntervalSeconds: 1800, passivePollSeconds: 5,
   softTPS: 500, hardTPS: 1000, consecutiveSoft: 2, consecutiveErrors: 2,
   quarantineSeconds: 300, minHealthyNodes: 3, autoAbnormalAction: "none",
 };
@@ -590,9 +625,17 @@ function PolicyEditor({ open, onOpenChange, status }: { open: boolean; onOpenCha
   const nodeCount = configuredNodeCount > 0 ? configuredNodeCount : 1000;
   const form = useForm<QualityGuardPolicy>({ resolver: zodResolver(policySchema), defaultValues: policyFromStatus(status) });
   const mode = useWatch({ control: form.control, name: "mode" });
+  const model = useWatch({ control: form.control, name: "model" });
   const softTPS = useWatch({ control: form.control, name: "softTPS" });
   const hardTPS = useWatch({ control: form.control, name: "hardTPS" });
   const thresholdsInvalid = Number.isFinite(softTPS) && Number.isFinite(hardTPS) && softTPS >= hardTPS;
+  const modelsQuery = useQuery({
+    queryKey: ["quality-guard-models"],
+    queryFn: () => listModels({ page: 1, pageSize: 100, status: "enabled" }),
+    staleTime: 30_000,
+  });
+  const modelOptions = uniqueModelIds((modelsQuery.data?.items ?? []).filter((item) => item.enabled && (item.capability === "responses" || item.capability === "chat")));
+  if (model && !modelOptions.includes(model)) modelOptions.unshift(model);
   const mutation = useMutation({
     mutationFn: updateQualityGuardPolicy,
     onSuccess: () => {
@@ -617,6 +660,14 @@ function PolicyEditor({ open, onOpenChange, status }: { open: boolean; onOpenCha
             {(["passive", "hybrid", "active"] as const).map((value) => <button key={value} type="button" role="radio" aria-checked={mode === value} onClick={() => setMode(value)} className={cn("h-8 rounded-sm px-2 text-xs text-muted-foreground transition-colors", mode === value && "bg-background font-medium text-foreground shadow-sm")}>{t(`qualityGuard.modes.${value}`)}</button>)}
           </div>
         </div>
+        <PolicyField id="guard-model" label={t("qualityGuard.model")} error={form.formState.errors.model?.message}>
+          <Select value={model} onValueChange={(value) => form.setValue("model", value, { shouldDirty: true, shouldValidate: true })}>
+            <SelectTrigger id="guard-model"><SelectValue placeholder={t("qualityGuard.modelPlaceholder")} /></SelectTrigger>
+            <SelectContent>
+              {modelOptions.map((id) => <SelectItem key={id} value={id}>{id}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </PolicyField>
         <div className="grid gap-4 sm:grid-cols-2">
           <PolicyField id="guard-active-interval" label={t("qualityGuard.activeIntervalSeconds")} error={form.formState.errors.activeIntervalSeconds?.message}><Input id="guard-active-interval" type="number" min={60} max={86400} step={60} {...form.register("activeIntervalSeconds", { valueAsNumber: true })} /></PolicyField>
           <PolicyField id="guard-passive-interval" label={t("qualityGuard.passiveIntervalSeconds")} error={form.formState.errors.passivePollSeconds?.message}><Input id="guard-passive-interval" type="number" min={1} max={300} {...form.register("passivePollSeconds", { valueAsNumber: true })} /></PolicyField>
@@ -642,11 +693,21 @@ function PolicyField({ id, label, error, children }: { id: string; label: string
   return <div className="space-y-2"><Label htmlFor={id}>{label}</Label>{children}{error && error !== "softThresholdMustBeLower" ? <p className="text-xs text-destructive">{t("qualityGuard.invalidPolicyValue")}</p> : null}</div>;
 }
 
+function uniqueModelIds(models: { publicId: string }[]): string[] {
+  const seen = new Set<string>();
+  return models.flatMap((item) => {
+    const id = item.publicId.trim();
+    if (!id || seen.has(id)) return [];
+    seen.add(id);
+    return [id];
+  });
+}
+
 function policyFromStatus(status: QualityGuardStatus): QualityGuardPolicy {
   const config = status.config;
   if (!config) return DEFAULT_POLICY;
   return {
-    mode: config.mode, activeIntervalSeconds: config.active_interval_seconds,
+    mode: config.mode, model: config.model || DEFAULT_POLICY.model, activeIntervalSeconds: config.active_interval_seconds,
     passivePollSeconds: config.passive_poll_seconds, softTPS: config.soft_tps, hardTPS: config.hard_tps,
     consecutiveSoft: config.consecutive_soft, consecutiveErrors: config.consecutive_errors,
     quarantineSeconds: config.quarantine_seconds,

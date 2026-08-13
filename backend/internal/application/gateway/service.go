@@ -66,7 +66,7 @@ func newRoutingAttemptPolicy(configured int) routingAttemptPolicy {
 		return routingAttemptPolicy{unlimited: true}
 	}
 	if configured <= 0 {
-		configured = 3
+		configured = 5
 	}
 	return routingAttemptPolicy{limit: configured}
 }
@@ -937,10 +937,17 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 		return result, err
 	}
 attemptLoop:
-	for attempt := 0; attemptPolicy.allows(attempt); attempt++ {
-		var lease *accountLease
-		var err error
-		selectionStarted := time.Now()
+		for attempt := 0; attemptPolicy.allows(attempt); attempt++ {
+			if attempt > 0 {
+				delay := time.Duration(attempt) * 1000 * time.Millisecond
+				if delay > 5*time.Second {
+					delay = 5 * time.Second
+				}
+				time.Sleep(delay)
+			}
+			var lease *accountLease
+			var err error
+			selectionStarted := time.Now()
 		if ownership != nil {
 			lease, err = s.selector.AcquirePinnedForKey(ctx, route.Provider, ownership.AccountID, route.ID, route.UpstreamModel, quotaMode, true, accountScope)
 		} else if input.ForcedEgressNodeID != 0 {
@@ -1715,7 +1722,7 @@ func (b *finalizingBody) Close() error {
 
 // shouldStopForNonAccountFingerprint 仅对非账号归因故障累计指纹并在达到阈值后停止换号。
 // 账号级失败（额度、鉴权、冷却等）继续轮询其它凭证。
-// 未知 403、Team 模型限流只跳过当前号，不累计指纹、不提前结束整次请求。
+// 未知 403、Team 模型限流、瞬时连接重置只跳过当前号，不累计指纹、不提前结束整次请求。
 func shouldStopForNonAccountFingerprint(fingerprints map[string]int, failure *UpstreamFailure) bool {
 	if failure == nil || failure.AccountScoped || failure.Fingerprint == "" {
 		return false
@@ -1724,6 +1731,10 @@ func shouldStopForNonAccountFingerprint(fingerprints map[string]int, failure *Up
 		return false
 	}
 	if failure.Fingerprint == "429:team_model_rate_limit" {
+		return false
+	}
+	// connection reset by peer 等瞬时传输错误保持自动重试，不因指纹阈值提前放弃。
+	if failure.Fingerprint == "upstream_network_error" || failure.Code == "upstream_network_error" {
 		return false
 	}
 	fingerprints[failure.Fingerprint]++

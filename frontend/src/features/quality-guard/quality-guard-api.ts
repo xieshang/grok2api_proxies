@@ -3,6 +3,7 @@ import { createObjectDecoder, hasShape, isArrayOf, isBoolean, isNumber, isOneOf,
 
 export type QualityGuardPolicy = {
   mode: "active" | "passive" | "hybrid";
+  model: string;
   activeIntervalSeconds: number;
   passivePollSeconds: number;
   softTPS: number;

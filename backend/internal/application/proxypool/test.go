@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/application/proxypool/sbox"
@@ -211,28 +212,36 @@ func (s *Service) testNodes(ctx context.Context, jobID string, filter testNodeFi
 		idx int
 		pr  sbox.ProbeResult
 	}
-	results := make([]sbox.ProbeResult, len(rows))
 	sem := make(chan struct{}, concurrency)
-	outCh := make(chan indexed, len(rows))
-	for i := range rows {
-		row := rows[i]
-		sem <- struct{}{}
-		go func(index int, r relationalProxyPoolNode) {
-			defer func() { <-sem }()
-			uri, err := s.cipher.Decrypt(r.EncryptedProxyURL)
-			if err != nil || strings.TrimSpace(uri) == "" {
-				outCh <- indexed{idx: index, pr: sbox.ProbeResult{Healthy: false, Error: "decrypt failed", Provider: provider}}
-				return
-			}
-			outCh <- indexed{idx: index, pr: s.probeNode(ctx, &r, uri)}
-		}(i, row)
-	}
+	outCh := make(chan indexed, concurrency)
+	var launchWG sync.WaitGroup
+	go func() {
+		for i := range rows {
+			row := rows[i]
+			launchWG.Add(1)
+			sem <- struct{}{}
+			go func(index int, r relationalProxyPoolNode) {
+				defer launchWG.Done()
+				uri, err := s.cipher.Decrypt(r.EncryptedProxyURL)
+				var pr sbox.ProbeResult
+				if err != nil || strings.TrimSpace(uri) == "" {
+					pr = sbox.ProbeResult{Healthy: false, Error: "decrypt failed", Provider: provider}
+				} else {
+					pr = s.probeNode(ctx, &r, uri)
+				}
+				<-sem
+				outCh <- indexed{idx: index, pr: pr}
+			}(i, row)
+		}
+		launchWG.Wait()
+		close(outCh)
+	}()
+
 	done := 0
 	healthy := 0
 	failed := 0
-	for range rows {
-		item := <-outCh
-		results[item.idx] = item.pr
+	needRestart := false
+	for item := range outCh {
 		done++
 		if item.pr.Healthy {
 			healthy++
@@ -242,15 +251,7 @@ func (s *Service) testNodes(ctx context.Context, jobID string, filter testNodeFi
 		if jobID != "" {
 			s.updateJobProgress(jobID, done, healthy, failed)
 		}
-	}
-	res.Tested = len(results)
-	res.Healthy = healthy
-	res.Failed = failed
-
-	needRestart := false
-	for i, pr := range results {
-		row := &rows[i]
-		_, removed, err := s.applyProbeResult(ctx, row, pr)
+		_, removed, err := s.applyProbeResult(ctx, &rows[item.idx], item.pr)
 		if err != nil {
 			continue
 		}
@@ -258,6 +259,9 @@ func (s *Service) testNodes(ctx context.Context, jobID string, filter testNodeFi
 			needRestart = true
 		}
 	}
+	res.Tested = done
+	res.Healthy = healthy
+	res.Failed = failed
 	rebalanced, rebalanceErr := s.rebalancePreferredPorts(ctx)
 	if rebalanceErr != nil {
 		slog.Warn("proxy_pool_rebalance_failed", "error", rebalanceErr)

@@ -419,9 +419,9 @@ func TestRoutingAttemptPolicy(t *testing.T) {
 		allowed    []bool
 		hasNext    []bool
 	}{
-		{name: "finite", configured: 2, allowed: []bool{true, true, false}, hasNext: []bool{true, false, false}},
+		{name: "finite", configured: 5, allowed: []bool{true, true, true, false}, hasNext: []bool{true, true, false, false}},
 		{name: "unlimited", configured: unlimitedRoutingAttempts, allowed: []bool{true, true, true}, hasNext: []bool{true, true, true}},
-		{name: "invalid fallback", configured: 0, allowed: []bool{true, true, true, false}, hasNext: []bool{true, true, false, false}},
+		{name: "invalid fallback", configured: 0, allowed: []bool{true, true, true, true, true, false}, hasNext: []bool{true, true, true, true, false, false}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

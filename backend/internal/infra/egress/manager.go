@@ -488,6 +488,37 @@ func (m *Manager) AcquireIfConfigured(ctx context.Context, scope domain.Scope, a
 	return m.acquire(ctx, scope, affinity, false, "", egressNodeFromContext(ctx))
 }
 
+type excludedNodeKey struct{}
+
+func WithExcludedNode(ctx context.Context, nodeID uint64) context.Context {
+	if nodeID == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, excludedNodeKey{}, nodeID)
+}
+
+func excludedNodeFromContext(ctx context.Context) uint64 {
+	if ctx == nil {
+		return 0
+	}
+	value, _ := ctx.Value(excludedNodeKey{}).(uint64)
+	return value
+}
+
+func (m *Manager) AcquireAlternate(ctx context.Context, scope domain.Scope, affinity string, excludeNodeID uint64) (*Lease, error) {
+	if excludeNodeID != 0 {
+		ctx = WithExcludedNode(ctx, excludeNodeID)
+	}
+	lease, _, err := m.acquire(ctx, scope, affinity, true, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	if lease != nil && lease.NodeID == excludeNodeID {
+		return nil, errors.New("没有可用的备用出口节点")
+	}
+	return lease, nil
+}
+
 type preparedEgressProbe struct {
 	nodeID    uint64
 	nodeName  string
@@ -865,6 +896,7 @@ func (m *Manager) acquire(ctx context.Context, scope domain.Scope, affinity stri
 			}
 		}
 	}
+	excludeNodeID := excludedNodeFromContext(ctx)
 	for _, candidateScope := range fallbackScopes(scope) {
 		nodes, err := m.listNodes(ctx, candidateScope, now)
 		if err != nil {
@@ -872,6 +904,9 @@ func (m *Manager) acquire(ctx context.Context, scope domain.Scope, affinity stri
 		}
 		candidateAvailable := make([]domain.Node, 0, len(nodes))
 		for _, node := range nodes {
+			if excludeNodeID != 0 && node.ID == excludeNodeID {
+				continue
+			}
 			if !node.Enabled {
 				continue
 			}

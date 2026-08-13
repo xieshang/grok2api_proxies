@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptrace"
+	"strconv"
 	"strings"
 )
 
@@ -22,8 +23,6 @@ func (l *Lease) do(request *http.Request) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
 		written := false
 		trace := &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) {
-			// The callback also fires when writing fails after a partial write;
-			// treat that as submitted because the upstream may have received it.
 			written = true
 		}}
 		traced := current.WithContext(httptrace.WithClientTrace(current.Context(), trace))
@@ -39,6 +38,14 @@ func (l *Lease) do(request *http.Request) (*http.Response, error) {
 				return nil, err
 			}
 			return response, nil
+		}
+		if l.clearanceManager != nil {
+			newAffinity := l.NodeName + "-retry-" + strconv.Itoa(attempt+1)
+			if newLease, acquireErr := l.clearanceManager.AcquireAlternate(request.Context(), l.Scope, newAffinity, l.NodeID); acquireErr == nil && newLease != nil && newLease.NodeID != 0 && newLease.client != nil {
+				l.client = newLease.client
+				l.NodeID = newLease.NodeID
+				l.ProxyURL = newLease.ProxyURL
+			}
 		}
 		next, cloneErr := cloneRequestBody(request)
 		if cloneErr != nil {
@@ -75,6 +82,9 @@ func cloneRequestBody(request *http.Request) (*http.Request, error) {
 	return cloned, nil
 }
 
+// safeProxyConnectionFailure 判断是否应该进行连接重试。
+// 包含连接重置、断开、EOF 等代理侧瞬时故障。
+// 对于本地代理 (127.0.0.1) 的 connection reset，我们也允许重试（请求可能尚未完整转发到上游）。
 func safeProxyConnectionFailure(err error, response *http.Response) bool {
 	if response != nil {
 		resinError := strings.ToUpper(strings.TrimSpace(response.Header.Get("X-Resin-Error")))
@@ -87,6 +97,7 @@ func safeProxyConnectionFailure(err error, response *http.Response) bool {
 	for _, marker := range []string{
 		"proxyconnect", "socks connect", "socks5: authentication", "tls handshake timeout",
 		"connection refused", "no route to host",
+		"connection reset", "connection reset by peer", "broken pipe", "wsarecv", "forcibly closed", "unexpected eof",
 	} {
 		if strings.Contains(value, marker) {
 			return true

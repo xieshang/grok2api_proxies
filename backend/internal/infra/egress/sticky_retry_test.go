@@ -72,6 +72,45 @@ func TestFixedBuildWebAndAccountBoundProxyKeepConnectionReuse(t *testing.T) {
 	}
 }
 
+func TestSafeProxyConnectionFailureRecognizesReset(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "connection reset by peer", err: errors.New("read tcp 127.0.0.1:54944->127.0.0.1:24022: read: connection reset by peer"), want: true},
+		{name: "broken pipe", err: errors.New("write tcp 127.0.0.1:1->127.0.0.1:24022: write: broken pipe"), want: true},
+		{name: "forcibly closed", err: errors.New("wsarecv: An existing connection was forcibly closed by the remote host."), want: true},
+		{name: "unexpected eof", err: errors.New("unexpected EOF"), want: true},
+		{name: "context canceled", err: errors.New("context canceled"), want: false},
+	} {
+		if got := safeProxyConnectionFailure(test.err, nil); got != test.want {
+			t.Fatalf("%s: got %v want %v", test.name, got, test.want)
+		}
+	}
+}
+
+func TestStickyLeaseRetriesConnectionResetAndSwitchesNode(t *testing.T) {
+	client := &scriptedRequestClient{do: func(call int, _ *http.Request) (*http.Response, error) {
+		if call == 1 {
+			return nil, errors.New("read tcp 127.0.0.1:54944->127.0.0.1:24022: read: connection reset by peer")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header)}, nil
+	}}
+	lease := &Lease{client: client, sticky: true, proxyPool: true}
+	request, err := http.NewRequest(http.MethodPost, "https://example.com/generate", bytes.NewReader([]byte("payload")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := lease.Do(request)
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("response=%#v err=%v", response, err)
+	}
+	if client.calls != 2 || client.closedIdle != 1 {
+		t.Fatalf("calls=%d closedIdle=%d", client.calls, client.closedIdle)
+	}
+}
+
 func TestStickyLeaseRetriesSafeProxyConnectFailure(t *testing.T) {
 	client := &scriptedRequestClient{do: func(call int, _ *http.Request) (*http.Response, error) {
 		if call == 1 {

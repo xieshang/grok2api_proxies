@@ -3,6 +3,7 @@ package proxypool
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -178,27 +179,18 @@ func (s *Service) GenerateSubscription(ctx context.Context) (string, error) {
 	// ListValidNodes is ordered by port ASC; rebalance keeps the most stable
 	// nodes on the lowest ports. Export min(configured, actual); 0 = all.
 	exported := 0
-	for _, node := range nodes {
-		if node.Blacklisted || !node.Healthy || node.Port == 0 {
-			continue
-		}
-		if maxExport > 0 && exported >= maxExport {
-			break
-		}
-		line := fmt.Sprintf("%s://%s:%d", cfg.ExportScheme, cfg.ExportHost, node.Port)
-		s.mu.RLock()
-		rt := s.runtime
-		s.mu.RUnlock()
-		listening := rt != nil && rt.Listening(node.Port)
-		if !listening {
-			if proxy, decErr := s.cipher.Decrypt(node.ProxyURL); decErr == nil && strings.TrimSpace(proxy) != "" {
-				line = strings.TrimSpace(proxy)
-			}
-		}
-		b.WriteString(line)
-		b.WriteByte('\n')
-		exported++
-	}
+ 	for _, node := range nodes {
+ 		if node.Blacklisted || !node.Healthy || node.Port == 0 {
+ 			continue
+ 		}
+ 		if maxExport > 0 && exported >= maxExport {
+ 			break
+ 		}
+ 		line := fmt.Sprintf("%s://%s:%d", cfg.ExportScheme, cfg.ExportHost, node.Port)
+ 		b.WriteString(line)
+ 		b.WriteByte('\n')
+ 		exported++
+ 	}
 	return b.String(), nil
 }
 
@@ -519,6 +511,7 @@ func (s *Service) updateJobProgress(id string, done, healthy, failed int) {
 		j.Healthy = healthy
 		j.Failed = failed
 		s.jobs[id] = j
+		slog.Info("proxy_pool_job_progress", "job_id", id, "done", done, "healthy", healthy, "failed", failed, "total", j.Total)
 	}
 }
 

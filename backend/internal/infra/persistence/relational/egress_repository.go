@@ -398,9 +398,8 @@ func (r *EgressRepository) UpdateEgressSourceSync(ctx context.Context, id uint64
 }
 
 // UpsertEgressNodesFromSource replaces the active representation of a source
-// atomically. Stale nodes are disabled instead of deleted so auto-assigned
-// accounts can be moved by the next balancing cycle without touching manual
-// bindings.
+// atomically. Stale nodes are deleted (accounts unbound first) so the same
+// subscription entry cannot accumulate multiple egress rows across syncs.
 func (r *EgressRepository) UpsertEgressNodesFromSource(ctx context.Context, sourceID uint64, values []egress.Node) (int, error) {
 	if sourceID == 0 {
 		return 0, errors.New("subscription source id is required")
@@ -423,11 +422,15 @@ func (r *EgressRepository) UpsertEgressNodesFromSource(ctx context.Context, sour
 			row := fromEgressDomain(value)
 			if err := tx.Clauses(clause.OnConflict{
 				Columns: []clause.Column{{Name: "source_id"}, {Name: "source_key"}},
-				DoUpdates: clause.Assignments(map[string]any{
-					"name": row.Name, "scope": row.Scope, "enabled": row.Enabled, "proxy_pool": row.ProxyPool,
-					"account_capacity": row.AccountCapacity, "encrypted_proxy_url": row.EncryptedProxyURL,
-					"updated_at": time.Now().UTC(),
-				}),
+			DoUpdates: clause.Assignments(map[string]any{
+				"name": row.Name, "scope": row.Scope, "enabled": row.Enabled, "proxy_pool": row.ProxyPool,
+				"account_capacity": row.AccountCapacity, "encrypted_proxy_url": row.EncryptedProxyURL,
+				"health": 1, "failure_count": 0, "cooldown_until": nil, "last_error": "",
+				"probe_status": string(egress.ProbeStatusUnknown), "last_probed_at": nil, "probe_error": "",
+				"ipv4_probe_status": string(egress.ProbeStatusUnknown), "ipv4_last_probed_at": nil, "ipv4_probe_latency_ms": 0, "ipv4_exit_ip": "", "ipv4_probe_error": "",
+				"ipv6_probe_status": string(egress.ProbeStatusUnknown), "ipv6_last_probed_at": nil, "ipv6_probe_latency_ms": 0, "ipv6_exit_ip": "", "ipv6_probe_error": "",
+				"updated_at": time.Now().UTC(),
+			}),
 			}).Create(&row).Error; err != nil {
 				return mapError(err)
 			}
@@ -441,13 +444,14 @@ func (r *EgressRepository) UpsertEgressNodesFromSource(ctx context.Context, sour
 		if len(keys) > 0 {
 			stale = stale.Where("source_key NOT IN ?", keys)
 		}
-		if err := stale.Updates(map[string]any{
-			"enabled": false, "probe_status": string(egress.ProbeStatusUnknown), "probe_error": "subscription entry removed", "probe_provider": "",
-			"ipv4_probe_status": string(egress.ProbeStatusUnknown), "ipv4_last_probed_at": nil, "ipv4_probe_latency_ms": 0, "ipv4_exit_ip": "", "ipv4_probe_error": "subscription entry removed",
-			"ipv6_probe_status": string(egress.ProbeStatusUnknown), "ipv6_last_probed_at": nil, "ipv6_probe_latency_ms": 0, "ipv6_exit_ip": "", "ipv6_probe_error": "subscription entry removed",
-			"updated_at": time.Now().UTC(),
-		}).Error; err != nil {
+		var staleIDs []uint64
+		if err := stale.Pluck("id", &staleIDs).Error; err != nil {
 			return mapError(err)
+		}
+		if len(staleIDs) > 0 {
+			if _, err := deleteEgressNodeIDs(tx, staleIDs); err != nil {
+				return err
+			}
 		}
 		if err := clearInvalidEgressFallbackNodeReferences(tx); err != nil {
 			return err

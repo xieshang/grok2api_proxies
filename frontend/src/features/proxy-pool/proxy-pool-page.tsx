@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, Network, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Activity, Ban, Network, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -117,7 +117,7 @@ const [configForm, setConfigForm] = useState<ProxyPoolConfigDTO>({
     queryFn: getJobs,
     refetchInterval: (query) => {
       const current = query.state.data?.current;
-      return current?.running ? 1500 : 5000;
+      return current?.running ? 1000 : 5000;
     },
   });
   const jobProgress = jobToProgress(jobsQuery.data?.current);
@@ -347,6 +347,15 @@ const [configForm, setConfigForm] = useState<ProxyPoolConfigDTO>({
       } else {
         toast.error(result.error || t("proxyPool.testNodeFailed"));
       }
+    },
+    onError: (error: Error) => toast.error(error.message || t("proxyPool.operationFailed")),
+  });
+
+  const rowBlacklistMutation = useMutation({
+    mutationFn: (key: string) => addBlacklist(key, "manual", configQuery.data?.blacklistTtlSeconds ?? 86400),
+    onSuccess: () => {
+      invalidate();
+      toast.success(t("proxyPool.blacklistAdded"));
     },
     onError: (error: Error) => toast.error(error.message || t("proxyPool.operationFailed")),
   });
@@ -699,6 +708,21 @@ const [configForm, setConfigForm] = useState<ProxyPoolConfigDTO>({
                         {rowTesting ? <Spinner className="size-4" /> : <Activity className="size-4" />}
                         {t("proxyPool.testNode")}
                       </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-8 px-2"
+                        onClick={() => rowBlacklistMutation.mutate(node.nodeKey)}
+                        disabled={node.blacklisted || !node.nodeKey || rowBlacklistMutation.isPending}
+                      >
+                        {rowBlacklistMutation.isPending && rowBlacklistMutation.variables === node.nodeKey ? (
+                          <Spinner className="size-4" />
+                        ) : (
+                          <Ban className="size-4" />
+                        )}
+                        {t("proxyPool.blacklistNode")}
+                      </Button>
                     </TableCell>
                   </TableRow>
                 );
@@ -873,15 +897,15 @@ const [configForm, setConfigForm] = useState<ProxyPoolConfigDTO>({
               <p className="text-xs text-muted-foreground">{t("proxyPool.maxSubscriptionExportHelp")}</p>
             </div>
             <div className="space-y-1.5">
-              <Label>{t("proxyPool.poolRefreshInterval")}</Label>
+              <Label>{t("proxyPool.testInterval")}</Label>
               <Input
                 type="number"
                 min={60}
                 max={86400}
-                value={configForm.refreshIntervalSeconds}
-                onChange={(e) => setConfigForm({ ...configForm, refreshIntervalSeconds: Number(e.target.value) || 3600 })}
+                value={configForm.testIntervalSeconds}
+                onChange={(e) => setConfigForm({ ...configForm, testIntervalSeconds: Number(e.target.value) || 300 })}
               />
-              <p className="text-xs text-muted-foreground">{t("proxyPool.poolRefreshIntervalHelp")}</p>
+              <p className="text-xs text-muted-foreground">{t("proxyPool.testIntervalHelp")}</p>
             </div>
           </div>
           <DialogFooter>

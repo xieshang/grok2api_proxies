@@ -182,15 +182,19 @@ func TestNonAccountFailureFingerprintStopsAtLimit(t *testing.T) {
 		t.Fatalf("account-scoped failures should not count fingerprints: %#v", fingerprints)
 	}
 
-	// 未知 403、Team 限流不计指纹，应持续换号。
+	// 未知 403、Team 限流、瞬时连接重置不计指纹，应持续换号。
 	unknown403 := &UpstreamFailure{HTTPStatus: http.StatusForbidden, Fingerprint: "403:unknown"}
 	teamLimit := &UpstreamFailure{HTTPStatus: http.StatusTooManyRequests, Fingerprint: "429:team_model_rate_limit"}
+	networkReset := &UpstreamFailure{Code: "upstream_network_error", Fingerprint: "upstream_network_error"}
 	for i := 0; i < nonAccountFailureFingerprintLimit+5; i++ {
 		if shouldStopForNonAccountFingerprint(fingerprints, unknown403) {
 			t.Fatalf("unknown 403 must not stop at iteration %d", i)
 		}
 		if shouldStopForNonAccountFingerprint(fingerprints, teamLimit) {
 			t.Fatalf("team rate limit must not stop at iteration %d", i)
+		}
+		if shouldStopForNonAccountFingerprint(fingerprints, networkReset) {
+			t.Fatalf("connection reset must not stop at iteration %d", i)
 		}
 	}
 	if len(fingerprints) != 0 {
